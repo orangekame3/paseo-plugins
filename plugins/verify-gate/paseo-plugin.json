@@ -1,0 +1,9 @@
+{
+  "id": "verify-gate",
+  "name": "Verify Gate",
+  "description": "Run verification commands automatically after agent turns and show pass/fail proof cards and workspace badges.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.17.4"
+  }
+}
