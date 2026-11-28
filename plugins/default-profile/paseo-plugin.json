@@ -1,0 +1,9 @@
+{
+  "id": "default-profile",
+  "name": "Default Profile",
+  "description": "Apply a global default Agent Profile across all projects and switch profiles from the composer.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.17.4"
+  }
+}
