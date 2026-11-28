@@ -7,13 +7,17 @@ Open-source plugins for [Paseo](https://paseo.sh).
 | Plugin | Description |
 | --- | --- |
 | [`plugins/default-profile`](plugins/default-profile) | Apply a global default Agent Profile across all projects and switch profiles from the composer. |
+| [`plugins/verify-gate`](plugins/verify-gate) | Run verification commands automatically after agent turns and show pass/fail proof cards and workspace badges. |
+| [`plugins/bot-fleet`](plugins/bot-fleet) | Attention-first bot roster, workspace status badges, and triage screen for parallel Paseo agents. |
 
 ## Install
 
-Install a plugin straight from this repository:
+Install any plugin straight from this repository:
 
 ```sh
 paseo plugin add git:orangekame3/paseo-plugins:plugins/default-profile
+paseo plugin add git:orangekame3/paseo-plugins:plugins/verify-gate
+paseo plugin add git:orangekame3/paseo-plugins:plugins/bot-fleet
 ```
 
 ## Local development
