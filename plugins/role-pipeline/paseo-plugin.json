@@ -1,0 +1,9 @@
+{
+  "id": "role-pipeline",
+  "name": "Role Pipeline",
+  "description": "Run an Implement, QA, and fix loop across your configured agent profiles, then stop at Ready for Git Ops.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.17.4"
+  }
+}
