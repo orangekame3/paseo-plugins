@@ -7,10 +7,17 @@ Open-source plugins for [Paseo](https://paseo.sh).
 | Plugin | Description |
 | --- | --- |
 | [`plugins/default-profile`](plugins/default-profile) | Apply a global default Agent Profile across all projects and switch profiles from the composer. |
-| [`plugins/verify-gate`](plugins/verify-gate) | Run verification commands automatically after agent turns and show pass/fail proof cards and workspace badges. |
+| [`plugins/verify-gate`](plugins/verify-gate) | Run verification commands automatically after agent turns, show pass/fail proof cards and workspace badges, and optionally follow up on failures. |
 | [`plugins/bot-fleet`](plugins/bot-fleet) | Attention-first bot roster, workspace status badges, and triage screen for parallel Paseo agents. |
-| [`plugins/role-pipeline`](plugins/role-pipeline) | Run a multi-agent implementation, review, and Git Ops pipeline. |
-| [`plugins/worktree-warmup`](plugins/worktree-warmup) | Prepare new worktrees with dependency setup and configured file copies. |
+
+### Optional / Prefer built-in Paseo features
+
+These plugins remain in the repository for reference or specialized setups, but Paseo's official built-in features now cover most of their use cases:
+
+| Plugin | Built-in Paseo alternative |
+| --- | --- |
+| [`plugins/role-pipeline`](plugins/role-pipeline) | Use Paseo's built-in [Orchestration](https://paseo.sh/docs/orchestration), [Agent profiles](https://paseo.sh/docs/agent-profiles) (`When to use` notes), and [Orchestration skills](https://paseo.sh/docs/skills) (`/paseo-handoff`, `/paseo-advisor`, `/paseo-committee`). Keep `role-pipeline` only if you specifically want a fixed `Implement -> QA -> Fix` state machine with mechanical `VERDICT:` gating. |
+| [`plugins/worktree-warmup`](plugins/worktree-warmup) | Use Paseo's built-in [`.worktreeinclude`](https://paseo.sh/docs/worktrees/worktreeinclude) for copying gitignored files and `worktree.setup` in [`paseo.json`](https://paseo.sh/docs/worktrees) for dependency installation. Keep `worktree-warmup` only if you want host-wide copy/setup rules without committing per-repo config files. |
 
 ## Install
 
@@ -20,8 +27,6 @@ Install any plugin straight from this repository:
 paseo plugin add git:orangekame3/paseo-plugins:plugins/default-profile
 paseo plugin add git:orangekame3/paseo-plugins:plugins/verify-gate
 paseo plugin add git:orangekame3/paseo-plugins:plugins/bot-fleet
-paseo plugin add git:orangekame3/paseo-plugins:plugins/role-pipeline
-paseo plugin add git:orangekame3/paseo-plugins:plugins/worktree-warmup
 ```
 
 ## Local development
