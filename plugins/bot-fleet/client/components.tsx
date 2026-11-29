@@ -1,8 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { usePaseo, type PluginIconProps, type PluginPaseoApi } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { Component, useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import { botIconFor } from "../shared/bot-icons";
 import {
   BOT_STATE_LABELS,
@@ -10,7 +10,6 @@ import {
   canRespondInline,
   errorMessage,
   permissionActionLabel,
-  summarizePermission,
   type BadgeTone,
   type BotState,
   type FleetBot,
@@ -18,6 +17,7 @@ import {
   type PermissionRequestLike,
   type PermissionResponse,
 } from "../shared/fleet-model";
+import { summarizePermission } from "../shared/permission-summary";
 import { buttonPalette, STATE_TONES, stateColor, tint, toneColor, type ButtonVariant } from "./theme";
 
 // Named aliases keep generic arguments capitalized for the mobile-compatibility audit.
@@ -233,10 +233,12 @@ export function PermissionBox({
   compact?: boolean;
 }) {
   const colors = theme.colors;
-  const summary = summarizePermission(request);
+  const summary = useMemo(() => summarizePermission(request), [request]);
+  const [expanded, setExpanded] = useState(false);
   const pending = responder.pendingDecision(bot.id, request.id);
   const inline = canRespondInline(request);
   const warning = colors.statusWarning;
+  const rawNoun = summary.kindLabel === "Shell" ? "command" : "details";
   return (
     <View
       style={{
@@ -248,24 +250,102 @@ export function PermissionBox({
         backgroundColor: tint(warning, 0.08) ?? colors.surface1,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Pill label={request.kind === "question" ? "Question" : "Permission"} tone="warning" theme={theme} />
-        <Text numberOfLines={2} style={{ flex: 1, color: colors.foreground, fontSize: 13, fontWeight: "600" }}>
-          {summary.title}
-        </Text>
-      </View>
-      {summary.description ? (
-        <Text numberOfLines={4} style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-          {summary.description}
-        </Text>
-      ) : null}
-      {summary.target ? (
-        <View style={{ borderRadius: 6, backgroundColor: colors.surface2, paddingHorizontal: 8, paddingVertical: 6 }}>
-          <Text numberOfLines={4} selectable style={{ color: colors.foreground, fontSize: 12, fontFamily: "monospace" }}>
-            {summary.target}
+      <View style={{ gap: 6 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Pill label={summary.kindLabel} tone="warning" theme={theme} />
+          <Text numberOfLines={1} style={{ flex: 1, color: colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+            {summary.title}
           </Text>
         </View>
+        {summary.cues.length > 0 ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {summary.cues.map((cue) => (
+              <Pill key={cue.key} label={cue.label} tone={cue.tone} theme={theme} />
+            ))}
+          </View>
+        ) : null}
+      </View>
+
+      {summary.intent ? (
+        <Text
+          numberOfLines={compact ? 3 : 4}
+          style={{ color: colors.foreground, fontSize: compact ? 13 : 14, fontWeight: "600", lineHeight: compact ? 18 : 20 }}
+        >
+          {summary.intent}
+        </Text>
       ) : null}
+
+      {summary.steps.length > 0 ? (
+        <View style={{ gap: 2 }}>
+          {summary.steps.map((step, index) => {
+            const more = /^\+\d+ more steps?$/.test(step);
+            return (
+              <View key={`${index}:${step}`} style={{ flexDirection: "row", gap: 6 }}>
+                <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{more ? " " : "\u2022"}</Text>
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    flex: 1,
+                    color: more ? colors.foregroundMuted : colors.foreground,
+                    fontSize: 12,
+                    fontStyle: more ? "italic" : "normal",
+                  }}
+                >
+                  {step}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+
+      {summary.cwd ? (
+        <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+          In {summary.cwd}
+        </Text>
+      ) : null}
+
+      {summary.rawTarget ? (
+        <View style={{ gap: 4 }}>
+          <View style={{ borderRadius: 6, backgroundColor: colors.surface2, paddingHorizontal: 8, paddingVertical: 6 }}>
+            {expanded ? (
+              <ScrollView style={{ maxHeight: compact ? 180 : 280 }} nestedScrollEnabled>
+                <Text selectable style={{ color: colors.foreground, fontSize: 12, fontFamily: "monospace" }}>
+                  {summary.rawTarget}
+                </Text>
+              </ScrollView>
+            ) : (
+              <Text
+                numberOfLines={compact ? 3 : 4}
+                selectable
+                style={{ color: colors.foreground, fontSize: 12, fontFamily: "monospace" }}
+              >
+                {summary.targetPreview}
+              </Text>
+            )}
+          </View>
+          {summary.isTargetTruncated ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded }}
+              hitSlop={6}
+              onPress={() => setExpanded((value) => !value)}
+              style={{ alignSelf: "flex-start", paddingVertical: 2 }}
+            >
+              <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "600" }}>
+                {expanded ? `Hide full ${rawNoun}` : `Show full ${rawNoun}`}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      {summary.warning ? (
+        <Text numberOfLines={compact ? 2 : 3} style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+          Why it asked: {summary.warning}
+        </Text>
+      ) : null}
+
       {inline ? (
         <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
           <ActionButton

@@ -37,7 +37,7 @@ paseo plugin reload bot-fleet
 
 - `index.client.tsx` / `index.server.ts`: entry points. The server only registers the settings document.
 - `client/`: sidebar item and popover, workspace badge, triage screen, settings screen, and the shared fleet store (one live agent subscription per host, released when the last surface unmounts or the plugin unloads).
-- `shared/`: settings definition, inline SVG bot icons, the pure fleet model (classification, profile matching, ordering, rollups, permission responses), and the framework-free store core. Unit tested.
+- `shared/`: settings definition, inline SVG bot icons, the pure fleet model (classification, profile matching, ordering, rollups, permission responses), the pure permission summary (intent, warning, shell step parser, action cues), and the framework-free store core. Unit tested.
 - `test/`: Node test runner suites.
 
 ## License
