@@ -391,36 +391,8 @@ export function permissionActionLabel(request: PermissionRequestLike, decision: 
   return decision === "allow" ? "Approve" : "Deny";
 }
 
-function stringField(record: unknown, key: string): string | null {
-  if (!record || typeof record !== "object") return null;
-  const value = (record as Record<string, unknown>)[key];
-  if (typeof value === "string") return nonEmpty(value);
-  if (Array.isArray(value) && value.every((part) => typeof part === "string")) return nonEmpty(value.join(" "));
-  return null;
-}
-
-export interface PermissionSummary {
-  readonly title: string;
-  readonly description: string | null;
-  /** A command, path, or URL the request acts on. */
-  readonly target: string | null;
-}
-
-const TARGET_KEYS = ["command", "cmd", "filePath", "file_path", "path", "url", "pattern", "query"] as const;
-
-export function summarizePermission(request: PermissionRequestLike): PermissionSummary {
-  let target: string | null = null;
-  for (const key of TARGET_KEYS) {
-    target = stringField(request.detail, key) ?? stringField(request.input, key);
-    if (target) break;
-  }
-  if (target && target.length > 240) target = `${target.slice(0, 239)}…`;
-  return {
-    title: nonEmpty(request.title) ?? nonEmpty(request.name) ?? "Permission request",
-    description: nonEmpty(request.description),
-    target,
-  };
-}
+// Permission summaries (intent, warning, shell steps, action cues) live in `./permission-summary`.
+// They are not re-exported here because `node --test` cannot resolve extensionless runtime imports.
 
 export function describeModel(bot: Pick<FleetBot, "provider" | "model">): string {
   return bot.model ? `${bot.provider}/${bot.model}` : bot.provider;

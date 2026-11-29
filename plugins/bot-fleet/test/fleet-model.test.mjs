@@ -17,7 +17,6 @@ import {
   selectSidebarBots,
   sortFleetBots,
   summarizeFleetCounts,
-  summarizePermission,
   topFleetState,
 } from "../shared/fleet-model.ts";
 
@@ -278,24 +277,5 @@ describe("buildPermissionResponse", () => {
   it("leaves questions to the agent view", () => {
     assert.equal(canRespondInline(permission()), true);
     assert.equal(canRespondInline(permission({ kind: "question" })), false);
-  });
-});
-
-describe("summarizePermission", () => {
-  it("reads commands, paths and titles", () => {
-    assert.deepEqual(summarizePermission(permission({ input: { command: "rm -rf build" } })), {
-      title: "Bash",
-      description: null,
-      target: "rm -rf build",
-    });
-    assert.equal(summarizePermission(permission({ detail: { type: "edit", filePath: "/a.ts" } })).target, "/a.ts");
-    assert.equal(summarizePermission(permission({ input: { command: ["git", "push"] } })).target, "git push");
-    assert.equal(summarizePermission(permission({ title: "Run tests", description: "npm test" })).title, "Run tests");
-    assert.equal(summarizePermission({ id: "x", name: "", kind: "other" }).title, "Permission request");
-  });
-
-  it("truncates long targets", () => {
-    const target = summarizePermission(permission({ input: { command: "x".repeat(500) } })).target;
-    assert.equal(target.length, 240);
   });
 });

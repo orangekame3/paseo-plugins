@@ -4,7 +4,7 @@ Bot Fleet shows every agent on a host as a small bot whose face and color follow
 
 - Sidebar: a Bot Fleet row with the number of agents that need you, followed by the agents that need you most. Press an agent to open a quick view with its state, workspace, and any pending permission, with Approve and Deny buttons.
 - Workspace rows: a badge with the most urgent status among that workspace's agents. Approval or Attention when an agent needs you, Error when one failed, Working while one runs, and Ready when all are idle.
-- Bot Fleet screen: live counts for Needs you, Errors, Working, and Idle, filter chips, and one card per agent. Each card shows the agent's title, its role, its provider and model, its project, workspace, and branch, and any pending permission with the tool, description, and command or path it wants to use. Open agent jumps to the agent.
+- Bot Fleet screen: live counts for Needs you, Errors, Working, and Idle, filter chips, and one card per agent. Each card shows the agent's title, its role, its provider and model, its project, workspace, and branch, and any pending permission. Open agent jumps to the agent.
 - Command Center: "Open Bot Fleet" opens the screen from anywhere.
 
 ## Roles
@@ -12,6 +12,15 @@ Bot Fleet shows every agent on a host as a small bot whose face and color follow
 The role shown on each bot is the name of the host's Agent Profile that matches the agent's provider and model, with the mode used as a tie-breaker. Agents that match no profile show their provider name. Create or rename profiles in Settings -> Host -> Agent profiles.
 
 ## Permissions
+
+Each approval card, in the sidebar quick view and on the Bot Fleet screen, shows:
+
+- What the agent says it wants to do, when the tool call includes a description.
+- A short list of steps read from a shell command, such as creating a directory, writing a file, or installing packages. Heredoc bodies are left out of the steps.
+- Cues for actions it can see in the command or tool: Deletes files, Git push / remote, Subshell / eval, Network, Installs packages, and Writes files. A card with no cues is not marked safe, because a command can hide side effects in scripts it runs.
+- The working directory, when the request includes one.
+- A short preview of the raw command, path, or tool input, with Show full command to read all of it.
+- Why it asked, when the provider explains why the request needs approval.
 
 The plugin never answers a permission request on its own. It sends a response only when you press Approve or Deny, and it uses the action the request offers for that choice when there is one. Questions that need a typed answer are left to the agent view.
 
