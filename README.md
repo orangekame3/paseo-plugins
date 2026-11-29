@@ -9,6 +9,8 @@ Open-source plugins for [Paseo](https://paseo.sh).
 | [`plugins/default-profile`](plugins/default-profile) | Apply a global default Agent Profile across all projects and switch profiles from the composer. |
 | [`plugins/verify-gate`](plugins/verify-gate) | Run verification commands automatically after agent turns and show pass/fail proof cards and workspace badges. |
 | [`plugins/bot-fleet`](plugins/bot-fleet) | Attention-first bot roster, workspace status badges, and triage screen for parallel Paseo agents. |
+| [`plugins/role-pipeline`](plugins/role-pipeline) | Run a multi-agent implementation, review, and Git Ops pipeline. |
+| [`plugins/worktree-warmup`](plugins/worktree-warmup) | Prepare new worktrees with dependency setup and configured file copies. |
 
 ## Install
 
@@ -18,6 +20,8 @@ Install any plugin straight from this repository:
 paseo plugin add git:orangekame3/paseo-plugins:plugins/default-profile
 paseo plugin add git:orangekame3/paseo-plugins:plugins/verify-gate
 paseo plugin add git:orangekame3/paseo-plugins:plugins/bot-fleet
+paseo plugin add git:orangekame3/paseo-plugins:plugins/role-pipeline
+paseo plugin add git:orangekame3/paseo-plugins:plugins/worktree-warmup
 ```
 
 ## Local development
