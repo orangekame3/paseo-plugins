@@ -15,6 +15,7 @@ Requires Paseo 0.17.4 or later.
 1. Open **Settings -> Plugins -> Verify Gate**.
 2. Optionally set a default command (for example `npm test`). When empty, the plugin detects one from `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, a Taskfile `check` task, or a Makefile `test` target.
 3. Adjust the timeout and automatic run options.
+4. Optionally turn on **Auto-followup** so a failed or timed out automatic run is sent back to the agent to fix, up to a retry limit (1 to 10, default 2). It is off by default and never applies to manual runs.
 
 Run a check manually with `/verify [command]` in an agent composer, the **Verify** composer pill, or **Run verification gate** in the Command Center.
 
@@ -36,7 +37,7 @@ paseo plugin reload verify-gate
 - `index.client.tsx` / `index.server.ts`: entry points.
 - `client/`: evidence card renderer, workspace badge, settings screen, refresh hub (one status refetch per query client).
 - `server/`: `exec.ts` (bounded shell runner with timeout and process-group kill), `coordinator.ts` (one run per workspace, generation tokens, card updates), `settings-stream.ts` (pushes display settings to every client), `runner.ts` (repo inspection, git, Paseo wiring).
-- `shared/`: settings, RPC, subscription and timeline contracts, card byte budget, command detection, output truncation, presentation helpers. Pure and unit tested.
+- `shared/`: settings, RPC, subscription and timeline contracts, card byte budget, command detection, output truncation, auto-followup policy and prompt (`followup.ts`), presentation helpers. Pure and unit tested.
 - `test/`: Node test runner suites.
 
 ## License

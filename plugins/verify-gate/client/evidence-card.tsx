@@ -3,7 +3,15 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { VerificationCard } from "../shared/contracts";
-import { cardLabelFor, formatDuration, outputExpandedByDefault, workspaceBadgeFor } from "../shared/presentation";
+import {
+  cardLabelFor,
+  followupLabelFor,
+  followupToneFor,
+  formatDuration,
+  outputExpandedByDefault,
+  workspaceBadgeFor,
+  type BadgeTone,
+} from "../shared/presentation";
 
 const MONOSPACE = Platform.select({ ios: "Menlo", android: "monospace", default: "monospace" });
 
@@ -12,6 +20,28 @@ const SOURCE_LABELS: Record<VerificationCard["commandSource"], string> = {
   configured: "from settings",
   detected: "auto-detected",
 };
+
+const FOLLOWUP_ICONS: Record<NonNullable<VerificationCard["followup"]>["status"], string> = {
+  sent: "Send",
+  limit_reached: "CircleStop",
+  skipped: "CircleSlash",
+  error: "AlertTriangle",
+};
+
+function toneColor(tone: BadgeTone, colors: PluginTimelineItemProps<VerificationCard>["theme"]["colors"]): string {
+  switch (tone) {
+    case "success":
+      return colors.statusSuccess;
+    case "warning":
+      return colors.statusWarning;
+    case "danger":
+      return colors.statusDanger;
+    case "info":
+      return colors.accent;
+    case "muted":
+      return colors.foregroundMuted;
+  }
+}
 
 export function EvidenceCard({ item, theme, layout }: PluginTimelineItemProps<VerificationCard>) {
   const card = item.data;
@@ -32,6 +62,8 @@ export function EvidenceCard({ item, theme, layout }: PluginTimelineItemProps<Ve
         : card.status === "timed_out"
           ? theme.colors.statusWarning
           : theme.colors.statusDanger;
+
+  const followupColor = card.followup ? toneColor(followupToneFor(card.followup.status), theme.colors) : null;
 
   const styles = useMemo(
     () => ({
@@ -69,6 +101,8 @@ export function EvidenceCard({ item, theme, layout }: PluginTimelineItemProps<Ve
         paddingHorizontal: 8,
         paddingVertical: 6,
       },
+      followup: { flexDirection: "row" as const, alignItems: "center" as const, gap: 6 },
+      followupText: { color: followupColor ?? theme.colors.foregroundMuted, fontSize: 12, flexShrink: 1 },
       toggle: { flexDirection: "row" as const, alignItems: "center" as const, gap: 4, alignSelf: "flex-start" as const },
       toggleText: { color: theme.colors.foregroundMuted, fontSize: 12 },
       output: {
@@ -81,7 +115,7 @@ export function EvidenceCard({ item, theme, layout }: PluginTimelineItemProps<Ve
         padding: 8,
       },
     }),
-    [theme, layout.compact, statusColor],
+    [theme, layout.compact, statusColor, followupColor],
   );
 
   const label = cardLabelFor(card.status);
@@ -111,6 +145,15 @@ export function EvidenceCard({ item, theme, layout }: PluginTimelineItemProps<Ve
 
       {card.diffSummary ? <Text style={styles.meta}>{card.diffSummary}</Text> : null}
       {card.status === "running" ? <Text style={styles.meta}>Running in {card.cwd}</Text> : null}
+
+      {card.followup ? (
+        <View style={styles.followup} accessibilityLabel={followupLabelFor(card.followup)}>
+          <Icon name={FOLLOWUP_ICONS[card.followup.status]} size={12} color={followupColor ?? theme.colors.foregroundMuted} />
+          <Text style={styles.followupText} numberOfLines={2}>
+            {followupLabelFor(card.followup)}
+          </Text>
+        </View>
+      ) : null}
 
       {hasOutput ? (
         <View style={{ gap: 6 }}>

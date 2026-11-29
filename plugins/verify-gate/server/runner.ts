@@ -19,6 +19,7 @@ import {
   resolveVerificationCommand,
   truncateOutputTail,
 } from "../shared/detection";
+import { createFollowupTracker, handleVerificationOutcome, type AgentReadiness } from "../shared/followup";
 import type { VerifyGateSettingsValues } from "../shared/settings";
 import {
   createVerifyCoordinator,
@@ -124,6 +125,11 @@ export interface VerifyRequest {
   trigger: RunTrigger;
   explicitCommand?: string;
   settings: VerifyGateSettingsValues;
+  /**
+   * The agent's follow-up epoch, captured by the caller before any await of its own (such as reading
+   * settings), so lifecycle events in that window still invalidate the follow-up.
+   */
+  followupEpoch?: number;
 }
 
 function createSink(paseo: PaseoApi, workspaceId: string, agentId: string | null): RunSink {
@@ -179,7 +185,21 @@ async function planRun(request: VerifyRequest, signal: AbortSignal): Promise<Run
   return { kind: "run", command: resolved.command, commandSource: resolved.source, cwd };
 }
 
+/** Reads what the follow-up needs from the agent's latest snapshot. Null when the agent is gone. */
+async function inspectAgent(paseo: PaseoApi, agentId: string): Promise<AgentReadiness | null> {
+  const result = await paseo.agents.ref(agentId).refresh();
+  if (!result) return null;
+  const { agent } = result;
+  return {
+    status: agent.status ?? null,
+    archived: Boolean(agent.archivedAt),
+    pendingPermissions: agent.pendingPermissions?.length ?? 0,
+  };
+}
+
 export function createVerifyRunner() {
+  const tracker = createFollowupTracker();
+  const log = (message: string, error?: unknown) => console.error(`[verify-gate] ${message}`, error ?? "");
   const coordinator = createVerifyCoordinator({
     exec: (options) => runShellCommand(options),
     diffSummary: readDiffSummary,
@@ -188,6 +208,11 @@ export function createVerifyRunner() {
 
   return {
     run(request: VerifyRequest): Promise<StartResult> {
+      // Captured before the command runs, so a user turn during the run invalidates its follow-up.
+      const epoch =
+        request.trigger === "auto" && request.agentId !== null && request.settings.autoFollowupOnFailure
+          ? (request.followupEpoch ?? tracker.captureEpoch(request.agentId))
+          : undefined;
       return coordinator.start({
         workspaceId: request.workspaceId,
         agentId: request.agentId,
@@ -195,10 +220,27 @@ export function createVerifyRunner() {
         timeoutMs: request.settings.timeoutSeconds * 1000,
         sink: createSink(request.paseo, request.workspaceId, request.agentId),
         plan: (signal) => planRun(request, signal),
+        onFinished: (outcome) =>
+          handleVerificationOutcome({ ...outcome, epoch }, request.settings, {
+            tracker,
+            inspect: (agentId) => inspectAgent(request.paseo, agentId),
+            send: (agentId, prompt) => request.paseo.agents.ref(agentId).send(prompt),
+            log,
+          }),
       });
     },
     statuses: () => coordinator.statuses(),
-    dispose: () => coordinator.dispose(),
+    /** Lifecycle notifications that keep the auto-followup retry streaks accurate. */
+    followups: {
+      captureEpoch: (agentId: string) => tracker.captureEpoch(agentId),
+      onTurnStarted: (agentId: string) => tracker.onTurnStarted(agentId),
+      onTurnEnded: (agentId: string, outcomeKind: string) => tracker.onTurnEnded(agentId, outcomeKind),
+      forget: (agentId: string) => tracker.forget(agentId),
+    },
+    async dispose() {
+      await coordinator.dispose();
+      tracker.clear();
+    },
   };
 }
 

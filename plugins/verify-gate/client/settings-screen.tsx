@@ -9,9 +9,11 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState } from "react";
 import { Text, View } from "react-native";
-import { parseTimeoutInput } from "../shared/presentation";
+import { parseRetryLimitInput, parseTimeoutInput } from "../shared/presentation";
 import {
+  MAX_AUTO_FOLLOWUPS,
   MAX_TIMEOUT_SECONDS,
+  MIN_AUTO_FOLLOWUPS,
   MIN_TIMEOUT_SECONDS,
   verifyGateSettings,
   type VerifyGateSettingsValues,
@@ -20,17 +22,23 @@ import {
 /** Unsaved text, or null when the field shows the stored value. */
 type Draft = string | null;
 
+/** Which control started the latest save, so its error shows next to that control. */
+type SaveTarget = "command" | "followup" | "toggle" | null;
+
 export function VerifyGateSettingsScreen({ theme }: PluginSurfaceProps) {
   const settings = useSettings(verifyGateSettings);
 
   // Drafts for the two text fields; they save only through the explicit Save action.
   const [commandDraft, setCommandDraft] = useState(null as Draft);
   const [timeoutDraft, setTimeoutDraft] = useState(null as Draft);
+  const [retryLimitDraft, setRetryLimitDraft] = useState(null as Draft);
+  const [saveTarget, setSaveTarget] = useState(null as SaveTarget);
 
   const styles = useMemo(
     () => ({
       container: { gap: 16 },
       muted: { color: theme.colors.foregroundMuted, fontSize: 13 },
+      error: { color: theme.colors.statusDanger, fontSize: 13 },
     }),
     [theme],
   );
@@ -78,7 +86,9 @@ export function VerifyGateSettingsScreen({ theme }: PluginSurfaceProps) {
 
   const values = settings.values;
   const revision = settings.revision;
+  const saveErrorFor = (target: Exclude<SaveTarget, null>) => (saveTarget === target ? settings.saveError : null);
   const update = (patch: Partial<VerifyGateSettingsValues>) => {
+    setSaveTarget("toggle");
     void settings.save({ ...values, ...patch }, revision);
   };
 
@@ -90,6 +100,7 @@ export function VerifyGateSettingsScreen({ theme }: PluginSurfaceProps) {
 
   const saveCommandFields = async () => {
     if (!timeout.ok) return;
+    setSaveTarget("command");
     const saved = await settings.save(
       { ...values, defaultCommand: commandText.trim(), timeoutSeconds: timeout.value },
       revision,
@@ -100,8 +111,27 @@ export function VerifyGateSettingsScreen({ theme }: PluginSurfaceProps) {
     }
   };
 
+  const retryLimitText = retryLimitDraft ?? String(values.maxAutoFollowups);
+  const retryLimit = parseRetryLimitInput(retryLimitText, MIN_AUTO_FOLLOWUPS, MAX_AUTO_FOLLOWUPS);
+  const retryLimitDirty = retryLimit.ok && retryLimit.value !== values.maxAutoFollowups;
+  const canSaveRetryLimit = retryLimitDirty && !settings.saving;
+
+  const saveRetryLimit = async () => {
+    if (!retryLimit.ok) return;
+    setSaveTarget("followup");
+    const saved = await settings.save({ ...values, maxAutoFollowups: retryLimit.value }, revision);
+    if (saved) setRetryLimitDraft(null);
+  };
+
+  const toggleError = saveErrorFor("toggle");
+
   return (
     <View style={styles.container}>
+      {toggleError ? (
+        <Text style={styles.error} accessibilityRole="alert">
+          Could not save the setting: {toggleError}
+        </Text>
+      ) : null}
       <SettingsSection title="Command">
         <SettingsCard>
           <SettingsInput
@@ -124,7 +154,7 @@ export function VerifyGateSettingsScreen({ theme }: PluginSurfaceProps) {
           <SettingsAction
             label="Save command settings"
             hint={dirty ? "You have unsaved changes." : "No unsaved changes."}
-            error={settings.saveError}
+            error={saveErrorFor("command")}
             actionLabel={settings.saving ? "Saving..." : "Save"}
             disabled={!canSave}
             onPress={() => void saveCommandFields()}
@@ -154,6 +184,35 @@ export function VerifyGateSettingsScreen({ theme }: PluginSurfaceProps) {
             value={values.skipBackgroundAgents}
             disabled={settings.saving}
             onValueChange={(value) => update({ skipBackgroundAgents: value })}
+          />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="Auto-followup">
+        <SettingsCard>
+          <SettingsSwitch
+            label="Ask the agent to fix failed automatic runs"
+            hint="When an automatic run fails or times out, sends the failure back to the agent as a new prompt. Manual runs never do this."
+            value={values.autoFollowupOnFailure}
+            disabled={settings.saving}
+            onValueChange={(value) => update({ autoFollowupOnFailure: value })}
+          />
+          <SettingsInput
+            label="Follow-ups per turn"
+            hint={`Stops after this many follow-ups in a row. A turn you start resets the count. ${MIN_AUTO_FOLLOWUPS} to ${MAX_AUTO_FOLLOWUPS}.`}
+            error={retryLimit.ok ? null : retryLimit.error}
+            placeholder="2"
+            initialValue={String(values.maxAutoFollowups)}
+            disabled={settings.saving}
+            onChangeText={setRetryLimitDraft}
+          />
+          <SettingsAction
+            label="Save follow-up limit"
+            hint={retryLimitDirty ? "You have unsaved changes." : "No unsaved changes."}
+            error={saveErrorFor("followup")}
+            actionLabel={settings.saving ? "Saving..." : "Save"}
+            disabled={!canSaveRetryLimit}
+            onPress={() => void saveRetryLimit()}
           />
         </SettingsCard>
       </SettingsSection>
