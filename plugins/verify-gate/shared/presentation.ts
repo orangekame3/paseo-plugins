@@ -66,3 +66,53 @@ export function parseTimeoutInput(text: string, min = 5, max = 1800): TimeoutPar
   if (value < min || value > max) return { ok: false, error: `Enter whole seconds from ${min} to ${max}.` };
   return { ok: true, value };
 }
+
+export type RetryLimitParse = { ok: true; value: number } | { ok: false; error: string };
+
+/** Validates the auto-followup limit text field: a whole number from `min` to `max`. */
+export function parseRetryLimitInput(text: string, min = 1, max = 10): RetryLimitParse {
+  const trimmed = text.trim();
+  const error = `Enter a whole number from ${min} to ${max}.`;
+  if (!/^\d+$/.test(trimmed)) return { ok: false, error };
+  const value = Number(trimmed);
+  if (value < min || value > max) return { ok: false, error };
+  return { ok: true, value };
+}
+
+export interface FollowupView {
+  status: "sent" | "limit_reached" | "skipped" | "error";
+  attempt: number;
+  maxAttempts: number;
+  reason?: string;
+}
+
+/** One-line status for the auto-followup decided after a run. */
+export function followupLabelFor(followup: FollowupView): string {
+  const reason = followup.reason?.trim();
+  switch (followup.status) {
+    case "sent":
+      return `Auto-followup sent (${followup.attempt}/${followup.maxAttempts})`;
+    case "limit_reached": {
+      const count = followup.attempt;
+      return `Auto-followup stopped after ${count} ${count === 1 ? "attempt" : "attempts"}`;
+    }
+    case "skipped":
+      return reason ? `Auto-followup skipped: ${reason}` : "Auto-followup skipped";
+    case "error":
+      return reason ? `Auto-followup failed: ${reason}` : "Auto-followup failed";
+  }
+}
+
+/** Badge tone for the auto-followup line. */
+export function followupToneFor(status: FollowupView["status"]): BadgeTone {
+  switch (status) {
+    case "sent":
+      return "info";
+    case "limit_reached":
+      return "warning";
+    case "skipped":
+      return "muted";
+    case "error":
+      return "danger";
+  }
+}

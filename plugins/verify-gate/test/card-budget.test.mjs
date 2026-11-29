@@ -75,3 +75,59 @@ describe("review fix #5: card byte budget", () => {
     assert.equal(keepTail("abcdefghij", 2, "..."), "");
   });
 });
+
+describe("card byte budget with followup", () => {
+  it("accepts cards without followup and keeps them backward compatible", () => {
+    assert.equal(verificationCardSchema.safeParse(card()).success, true);
+    assert.equal("followup" in fitCardToByteBudget(card()), false);
+  });
+
+  it("keeps a small followup untouched", () => {
+    const original = card({ followup: { status: "sent", attempt: 1, maxAttempts: 2 } });
+    assert.deepEqual(fitCardToByteBudget(original), original);
+    assert.equal(verificationCardSchema.safeParse(original).success, true);
+  });
+
+  it("caps an oversized reason at 256 characters", () => {
+    const fitted = fitCardToByteBudget(card({ followup: { status: "error", attempt: 0, maxAttempts: 2, reason: "r".repeat(5000) } }));
+    assert.ok(fitted.followup.reason.length <= 256);
+    assert.equal(verificationCardSchema.safeParse(fitted).success, true);
+  });
+
+  it("rejects invalid followup values", () => {
+    for (const followup of [
+      { status: "nope", attempt: 1, maxAttempts: 2 },
+      { status: "sent", attempt: -1, maxAttempts: 2 },
+      { status: "sent", attempt: 1, maxAttempts: 0 },
+      { status: "sent", attempt: 1, maxAttempts: 2, reason: "r".repeat(257) },
+    ]) {
+      assert.equal(verificationCardSchema.safeParse(card({ followup })).success, false, JSON.stringify(followup));
+    }
+  });
+
+  it("fits huge escape-heavy cards with a followup under 32 KiB", () => {
+    const fitted = fitCardToByteBudget(
+      card({
+        command: "😀\"\\".repeat(5000),
+        cwd: "/日本語".repeat(500),
+        outputTail: "😀\"\\\u0001".repeat(10_000),
+        diffSummary: "d".repeat(5000),
+        followup: { status: "skipped", attempt: 1, maxAttempts: 10, reason: "\u0001😀".repeat(1000) },
+      }),
+    );
+    assert.ok(bytes(fitted) <= CARD_MAX_BYTES, `${bytes(fitted)} bytes`);
+    assert.equal(verificationCardSchema.safeParse(fitted).success, true);
+    assert.doesNotMatch(JSON.stringify(fitted), /\\ud[89a-f][0-9a-f]{2}/i);
+  });
+
+  it("drops the reason before giving up on tiny budgets", () => {
+    const fitted = fitCardToByteBudget(
+      card({ outputTail: "", diffSummary: null, followup: { status: "error", attempt: 0, maxAttempts: 2, reason: "\u0001".repeat(256) } }),
+      600,
+    );
+    assert.ok(bytes(fitted) <= 600, `${bytes(fitted)} bytes`);
+    assert.equal(fitted.followup.reason, undefined);
+    assert.equal(fitted.followup.status, "error");
+    assert.equal(verificationCardSchema.safeParse(fitted).success, true);
+  });
+});

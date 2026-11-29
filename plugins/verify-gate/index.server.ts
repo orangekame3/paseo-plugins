@@ -70,23 +70,42 @@ export default function contribute(server: PluginServerContext) {
     );
   });
 
-  const removeHook = server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
+  // A turn this plugin did not start gives the agent a fresh auto-followup budget.
+  const removeTurnBefore = server.addHook("agent.turn.before", async ({ agent }) => {
+    runner.followups.onTurnStarted(agent.id);
+  });
+
+  const removeTurnAfter = server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
+    runner.followups.onTurnEnded(agent.id, outcome.kind);
     if (outcome.kind !== "completed") return;
     const workspaceId = agent.workspaceId;
     if (!workspaceId) return;
+    // Capture before any await: a newer turn that starts and ends while settings load must still
+    // invalidate this turn's follow-up.
+    const followupEpoch = runner.followups.captureEpoch(agent.id);
     const values = await readSettings();
     if (!values.autoRunOnTurnEnd) return;
     if (agent.background && values.skipBackgroundAgents) return;
 
     // Notification hook: Paseo does not wait, so run detached and only log failures.
     void runner
-      .run({ paseo, workspaceId, agentId: agent.id, cwd: agent.cwd, trigger: "auto", settings: values })
+      .run({ paseo, workspaceId, agentId: agent.id, cwd: agent.cwd, trigger: "auto", settings: values, followupEpoch })
       .then((result) => result.done)
       .catch((error) => console.error("[verify-gate] Automatic run failed", error));
   });
 
+  const removeArchive = server.addHook("agent.archive.after", async ({ agent }) => {
+    runner.followups.forget(agent.id);
+  });
+  const removeClose = server.addHook("agent.close.after", async ({ agent }) => {
+    runner.followups.forget(agent.id);
+  });
+
   return async () => {
-    removeHook();
+    removeTurnBefore();
+    removeTurnAfter();
+    removeArchive();
+    removeClose();
     await runner.dispose();
   };
 }

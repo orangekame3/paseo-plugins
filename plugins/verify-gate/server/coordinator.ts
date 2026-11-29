@@ -1,6 +1,12 @@
 // Run coordination: one live run per workspace, generation tokens, status map, and card updates.
 // Every side effect is injected so the test runner can drive it without Paseo or a shell.
-import type { CommandSource, VerificationCard, VerificationStatus, WorkspaceVerificationStatus } from "../shared/contracts";
+import type {
+  CommandSource,
+  VerificationCard,
+  VerificationFollowup,
+  VerificationStatus,
+  WorkspaceVerificationStatus,
+} from "../shared/contracts";
 
 export type RunTrigger = "auto" | "manual";
 
@@ -32,6 +38,21 @@ export interface RunSink {
   writeMetadata(status: WorkspaceVerificationStatus): Promise<void>;
 }
 
+/** What a finished run hands to `RunRequest.onFinished`. */
+export interface RunOutcome {
+  runId: string;
+  workspaceId: string;
+  agentId: string | null;
+  trigger: RunTrigger;
+  finalStatus: VerificationStatus;
+  /** False when a newer run claimed the workspace or the plugin shut down. */
+  ownsStatus: boolean;
+  /** The final card as appended. */
+  card: VerificationCard;
+  /** Live ownership check for work that awaits after the run finished. */
+  isCurrent(): boolean;
+}
+
 export interface RunRequest {
   workspaceId: string;
   agentId: string | null;
@@ -40,6 +61,11 @@ export interface RunRequest {
   sink: RunSink;
   /** Resolves the command and decides whether to run at all. */
   plan(signal: AbortSignal): Promise<RunPlan | RunSkip>;
+  /**
+   * Runs after the final card is published and the workspace is free for the next run. A returned
+   * follow-up state replaces the run's card with one that shows it; null leaves the card alone.
+   */
+  onFinished?(outcome: RunOutcome): Promise<VerificationFollowup | null>;
 }
 
 export interface CoordinatorDeps {
@@ -155,7 +181,11 @@ export function createVerifyCoordinator(deps: CoordinatorDeps) {
     const append = (card: VerificationCard) =>
       agentId ? safely("Appending timeline card", () => sink.appendCard(runId, card)) : Promise.resolve();
 
-    const done = (async () => {
+    const isCurrent = () => !disposed && claims.get(workspaceId) === generation;
+    let finalCard: VerificationCard | null = null;
+    let finalStatusValue: VerificationStatus = "error";
+
+    const execution = (async () => {
       // The running card lands before the final one because the final append waits on it.
       await append({
         ...base,
@@ -217,7 +247,7 @@ export function createVerifyCoordinator(deps: CoordinatorDeps) {
 
       // After shutdown the Paseo session may be gone; skip the append instead of failing loudly.
       if (!disposed) {
-        await append({
+        finalCard = {
           ...base,
           status: finalStatus,
           finishedAt: finishedAt.toISOString(),
@@ -226,13 +256,37 @@ export function createVerifyCoordinator(deps: CoordinatorDeps) {
           diffSummary,
           outputTail: output.text,
           truncated: output.truncated,
-        });
+        };
+        finalStatusValue = finalStatus;
+        await append(finalCard);
       }
     })().finally(() => {
       if (active.get(workspaceId)?.runId === runId) active.delete(workspaceId);
     });
 
-    active.set(workspaceId, { runId, generation, controller, inFlight: done });
+    // The follow-up runs outside `inFlight`, so a newer run never waits on an agent prompt.
+    const done = execution.then(async () => {
+      const card = finalCard;
+      if (!request.onFinished || !agentId || !card || disposed) return;
+      let followup: VerificationFollowup | null = null;
+      try {
+        followup = await request.onFinished({
+          runId,
+          workspaceId,
+          agentId,
+          trigger: request.trigger,
+          finalStatus: finalStatusValue,
+          ownsStatus: isCurrent(),
+          card,
+          isCurrent,
+        });
+      } catch (error) {
+        log("Handling run outcome failed", error);
+      }
+      if (followup && !disposed) await append({ ...card, followup });
+    });
+
+    active.set(workspaceId, { runId, generation, controller, inFlight: execution });
     publishStatus(sink, status);
     const tracked = done.finally(() => pending.delete(tracked));
     pending.add(tracked);

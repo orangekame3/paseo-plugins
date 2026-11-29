@@ -26,6 +26,20 @@ export type VerificationStatus = z.infer<typeof verificationStatusSchema>;
 export const commandSourceSchema = z.enum(["explicit", "configured", "detected"]);
 export type CommandSource = z.infer<typeof commandSourceSchema>;
 
+/** Longest follow-up reason stored in a card. */
+export const MAX_FOLLOWUP_REASON_CHARS = 256;
+
+export const followupStatusSchema = z.enum(["sent", "limit_reached", "skipped", "error"]);
+
+/** The automatic follow-up decided after a failed or timed out automatic run. */
+export const verificationFollowupSchema = z.object({
+  status: followupStatusSchema,
+  attempt: z.number().int().min(0),
+  maxAttempts: z.number().int().min(1),
+  reason: z.string().max(MAX_FOLLOWUP_REASON_CHARS).optional(),
+});
+export type VerificationFollowup = z.infer<typeof verificationFollowupSchema>;
+
 export const verificationCardSchema = z.object({
   status: verificationStatusSchema,
   command: z.string().max(MAX_COMMAND_CHARS),
@@ -38,6 +52,8 @@ export const verificationCardSchema = z.object({
   diffSummary: z.string().max(MAX_DIFF_SUMMARY_CHARS).nullable(),
   outputTail: z.string().max(OUTPUT_TAIL_MAX_CHARS),
   truncated: z.boolean(),
+  /** Absent on cards from runs without a follow-up decision and on older cards. */
+  followup: verificationFollowupSchema.optional(),
 });
 export type VerificationCard = z.infer<typeof verificationCardSchema>;
 
@@ -143,6 +159,13 @@ export function fitCardToByteBudget(card: VerificationCard, maxBytes = CARD_MAX_
     outputTail,
     truncated: card.truncated || outputTail !== card.outputTail,
   };
+  if (card.followup) {
+    const { reason, ...rest } = card.followup;
+    // Omit the key instead of storing `undefined`: timeline data must be plain JSON.
+    fitted.followup = reason === undefined ? { ...rest } : { ...rest, reason: keepHead(reason, MAX_FOLLOWUP_REASON_CHARS) };
+  } else {
+    delete fitted.followup;
+  }
 
   const MIN_FIELD = 64;
   for (let attempt = 0; attempt < 64; attempt++) {
@@ -162,6 +185,9 @@ export function fitCardToByteBudget(card: VerificationCard, maxBytes = CARD_MAX_
       fitted.cwd = keepTail(fitted.cwd, Math.max(MIN_FIELD, fitted.cwd.length - over), PATH_PREFIX);
     } else if (fitted.diffSummary !== null) {
       fitted.diffSummary = null;
+    } else if (fitted.followup?.reason !== undefined) {
+      const { reason: _dropped, ...rest } = fitted.followup;
+      fitted.followup = rest;
     } else {
       fitted.command = keepHead(fitted.command, 16);
       fitted.cwd = keepTail(fitted.cwd, 16, PATH_PREFIX);
