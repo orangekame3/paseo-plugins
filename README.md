@@ -11,6 +11,7 @@ Open-source plugins for [Paseo](https://paseo.sh).
 | [`plugins/bot-fleet`](plugins/bot-fleet) | Attention-first bot roster, workspace status badges, and triage screen for parallel Paseo agents. |
 | [`plugins/role-pipeline`](plugins/role-pipeline) | Run a multi-agent implementation, review, and Git Ops pipeline. |
 | [`plugins/worktree-warmup`](plugins/worktree-warmup) | Prepare new worktrees with dependency setup and configured file copies. |
+| [`plugins/host-indicator`](plugins/host-indicator) | Show which Paseo server runs each workspace in both the sidebar and the workspace header. |
 
 ## Install
 
@@ -22,6 +23,7 @@ paseo plugin add git:orangekame3/paseo-plugins:plugins/verify-gate
 paseo plugin add git:orangekame3/paseo-plugins:plugins/bot-fleet
 paseo plugin add git:orangekame3/paseo-plugins:plugins/role-pipeline
 paseo plugin add git:orangekame3/paseo-plugins:plugins/worktree-warmup
+paseo plugin add git:orangekame3/paseo-plugins:plugins/host-indicator
 ```
 
 ## Local development

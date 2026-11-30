@@ -1,0 +1,9 @@
+{
+  "id": "host-indicator",
+  "name": "Host Indicator",
+  "description": "Show which Paseo server runs each workspace in both the sidebar and the workspace header.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.18.0"
+  }
+}
