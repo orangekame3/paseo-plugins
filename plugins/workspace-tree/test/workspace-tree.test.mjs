@@ -1,0 +1,856 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+const model = await import("../shared/tree-model.ts");
+const { workspaceTreeSettings, DEFAULT_SETTINGS, SORT_ORDERS, HOST_MODES, ROLE_MODES } = await import(
+  "../shared/settings.ts"
+);
+const { composeUpdaters, createSettingsQueue, MAX_SAVE_ATTEMPTS } = await import("../shared/settings-queue.ts");
+const {
+  buildTree,
+  compareWorkspaces,
+  agentBadgeState,
+  archiveResultError,
+  compareStripAgents,
+  includeInRoleStrip,
+  inferAgentRole,
+  projectAccentIndex,
+  projectMonogram,
+  decodeStructure,
+  effectiveTimestamp,
+  formatDiffStat,
+  formatHierarchyBadge,
+  formatRelativeTime,
+  formatVisibleLabels,
+  shouldShowHost,
+  workspaceKindIcon,
+  workspaceKindLabel,
+  hostIdOfKey,
+  indicatorTone,
+  matchesSearch,
+  MAX_INDENT_DEPTH,
+  pruneKeys,
+  resolveTitle,
+  rollupIndicators,
+  rollupSummary,
+  structureGroupKeys,
+  summarizeChildren,
+  toggleKey,
+  truncate,
+  withKeys,
+} = model;
+
+/** Structure entry shorthand. */
+const e = (key, parentKey = null, projectKey = "p1", extra = {}) => ({
+  key,
+  parentKey,
+  projectKey,
+  indicator: "done",
+  pinned: false,
+  background: false,
+  ...extra,
+});
+
+const workspaceRows = (tree) => tree.rows.filter((row) => row.kind === "workspace");
+const outline = (tree) =>
+  tree.rows.map((row) => (row.kind === "project" ? `#${row.projectKey}` : `${"  ".repeat(row.depth)}${row.workspaceKey}`));
+
+describe("settings", () => {
+  it("has device-scoped defaults", () => {
+    assert.equal(workspaceTreeSettings.scope, "device");
+    assert.equal(workspaceTreeSettings.id, "workspace-tree");
+    assert.equal(workspaceTreeSettings.version, 1);
+    assert.deepEqual(DEFAULT_SETTINGS, {
+      sortOrder: "recent",
+      showBranch: true,
+      showEmptyProjects: false,
+      showBackgroundWorkspaces: false,
+      showDefaultSidebarBadges: true,
+      showDiffStat: true,
+      showRelativeTime: true,
+      showStatusLabel: true,
+      showLabels: true,
+      showWorkspaceKind: true,
+      showHost: "multi",
+      showRowActions: true,
+      showAgentRoles: "active",
+      collapsedProjectKeys: [],
+      collapsedWorkspaceKeys: [],
+    });
+    assert.deepEqual([...SORT_ORDERS], ["recent", "created", "name"]);
+  });
+
+  it("fills new row-detail fields into documents saved before they existed", () => {
+    const old = { sortOrder: "name", showBranch: false, collapsedWorkspaceKeys: ["k"] };
+    const parsed = workspaceTreeSettings.schema.parse(old);
+    assert.equal(parsed.sortOrder, "name");
+    assert.equal(parsed.showBranch, false);
+    assert.deepEqual(parsed.collapsedWorkspaceKeys, ["k"]);
+    assert.equal(parsed.showDiffStat, true);
+    assert.equal(parsed.showHost, "multi");
+    assert.equal(parsed.showRowActions, true);
+    assert.deepEqual([...HOST_MODES], ["multi", "always", "never"]);
+    assert.equal(workspaceTreeSettings.schema.safeParse({ showHost: "sometimes" }).success, false);
+  });
+
+  it("validates the agent role mode", () => {
+    assert.deepEqual([...ROLE_MODES], ["active", "all", "never"]);
+    assert.equal(workspaceTreeSettings.schema.parse({}).showAgentRoles, "active");
+    assert.equal(workspaceTreeSettings.schema.parse({ showAgentRoles: "all" }).showAgentRoles, "all");
+    assert.equal(workspaceTreeSettings.schema.safeParse({ showAgentRoles: "some" }).success, false);
+  });
+
+  it("rejects an unknown sort order", () => {
+    assert.equal(workspaceTreeSettings.schema.safeParse({ sortOrder: "random" }).success, false);
+  });
+});
+
+describe("text helpers", () => {
+  it("resolves titles with fallbacks", () => {
+    assert.equal(resolveTitle("  Fix bug ", "ws-1"), "Fix bug");
+    assert.equal(resolveTitle(null, "ws-1"), "ws-1");
+    assert.equal(resolveTitle("   ", ""), "Untitled");
+  });
+
+  it("truncates by characters with an ellipsis", () => {
+    assert.equal(truncate("short", 10), "short");
+    assert.equal(truncate("abcdefghij", 5), "abcd…");
+    assert.equal(truncate("日本語のタイトル", 4), "日本語…");
+    assert.equal(truncate("abc", 1), "…");
+    assert.equal(truncate("abc", 0), "");
+    assert.equal(truncate("abc d", 5), "abc d");
+    assert.equal(truncate("abc defg", 5), "abc…");
+  });
+});
+
+describe("row details", () => {
+  const NOW = Date.parse("2026-11-30T12:00:00Z");
+  const ago = (ms) => new Date(NOW - ms).toISOString();
+  const MIN = 60_000;
+  const HOUR = 60 * MIN;
+  const DAY = 24 * HOUR;
+
+  it("picks the effective timestamp", () => {
+    assert.equal(effectiveTimestamp({ lastPromptAt: "p", statusEnteredAt: "s", createdAt: "c" }), "p");
+    assert.equal(effectiveTimestamp({ lastPromptAt: null, statusEnteredAt: "s", createdAt: "c" }), "s");
+    assert.equal(effectiveTimestamp({ lastPromptAt: null, statusEnteredAt: null, createdAt: "c" }), "c");
+    assert.equal(effectiveTimestamp({ lastPromptAt: null, statusEnteredAt: null, createdAt: null }), null);
+  });
+
+  it("formats relative time compactly", () => {
+    assert.equal(formatRelativeTime(ago(0), NOW), "now");
+    assert.equal(formatRelativeTime(ago(59 * 1000), NOW), "now");
+    assert.equal(formatRelativeTime(ago(MIN), NOW), "1m");
+    assert.equal(formatRelativeTime(ago(59 * MIN), NOW), "59m");
+    assert.equal(formatRelativeTime(ago(HOUR), NOW), "1h");
+    assert.equal(formatRelativeTime(ago(23 * HOUR + 59 * MIN), NOW), "23h");
+    assert.equal(formatRelativeTime(ago(DAY), NOW), "1d");
+    assert.equal(formatRelativeTime(ago(29 * DAY), NOW), "29d");
+    assert.equal(formatRelativeTime(ago(30 * DAY), NOW), "1mo");
+    assert.equal(formatRelativeTime(ago(364 * DAY), NOW), "12mo");
+    assert.equal(formatRelativeTime(ago(365 * DAY), NOW), "1y");
+    assert.equal(formatRelativeTime(ago(800 * DAY), NOW), "2y");
+  });
+
+  it("handles missing, invalid, and future times", () => {
+    assert.equal(formatRelativeTime(null, NOW), null);
+    assert.equal(formatRelativeTime("", NOW), null);
+    assert.equal(formatRelativeTime("not a date", NOW), null);
+    assert.equal(formatRelativeTime(ago(-5 * MIN), NOW), "now");
+    assert.equal(typeof formatRelativeTime(new Date().toISOString()), "string");
+  });
+
+  it("formats diff stats", () => {
+    assert.equal(formatDiffStat(null), null);
+    assert.equal(formatDiffStat({ additions: 0, deletions: 0 }), null);
+    assert.deepEqual(formatDiffStat({ additions: 12, deletions: 3 }), { additions: "+12", deletions: "-3" });
+    assert.deepEqual(formatDiffStat({ additions: 5, deletions: 0 }), { additions: "+5", deletions: null });
+    assert.deepEqual(formatDiffStat({ additions: 0, deletions: 7 }), { additions: null, deletions: "-7" });
+  });
+
+  it("maps workspace kinds to icons and labels", () => {
+    assert.equal(workspaceKindIcon("worktree"), "GitBranch");
+    assert.equal(workspaceKindIcon("local_checkout"), "FolderGit2");
+    assert.equal(workspaceKindIcon("checkout"), "FolderGit2");
+    assert.equal(workspaceKindIcon("directory"), "Folder");
+    assert.equal(workspaceKindLabel("worktree"), "worktree");
+    assert.equal(workspaceKindLabel("checkout"), "local");
+    assert.equal(workspaceKindLabel("directory"), "dir");
+  });
+
+  it("limits visible labels", () => {
+    assert.deepEqual(formatVisibleLabels([]), { visible: [], overflow: 0 });
+    assert.deepEqual(formatVisibleLabels(["a", "b"]), { visible: ["a", "b"], overflow: 0 });
+    assert.deepEqual(formatVisibleLabels(["a", "b", "c", "d"]), { visible: ["a", "b"], overflow: 2 });
+    assert.deepEqual(formatVisibleLabels(["a", "b", "c"], 1), { visible: ["a"], overflow: 2 });
+    assert.deepEqual(formatVisibleLabels([" a ", "", "b"], 5), { visible: ["a", "b"], overflow: 0 });
+    assert.deepEqual(formatVisibleLabels(["a"], 0), { visible: [], overflow: 1 });
+  });
+
+  it("reads failures from archive results", () => {
+    assert.equal(archiveResultError({ archivedAt: "2026-11-30T00:00:00Z", error: null }), null);
+    assert.equal(archiveResultError({ archivedAt: null, error: "  Worktree has uncommitted changes " }), "Worktree has uncommitted changes");
+    assert.equal(archiveResultError({ archivedAt: null, error: "   " }), null);
+    assert.equal(archiveResultError(null), null);
+    assert.equal(archiveResultError(undefined), null);
+  });
+
+  it("builds project monograms", () => {
+    assert.equal(projectMonogram("paseo-plugins"), "PP");
+    assert.equal(projectMonogram("qdash"), "QD");
+    assert.equal(projectMonogram("oqtopus-team/qdash"), "QD");
+    assert.equal(projectMonogram("/Users/me/src/dotfiles/"), "DO");
+    assert.equal(projectMonogram("paseoPlugins"), "PP");
+    assert.equal(projectMonogram("my_cool_repo"), "MC");
+    assert.equal(projectMonogram("hello world"), "HW");
+    assert.equal(projectMonogram("x"), "X");
+    assert.equal(projectMonogram("  "), "?");
+    assert.equal(projectMonogram("---"), "?");
+    assert.equal(projectMonogram("日本語"), "日本");
+  });
+
+  it("picks a stable palette slot per project", () => {
+    const key = JSON.stringify(["host-1", "project-1"]);
+    assert.equal(projectAccentIndex(key, 8), projectAccentIndex(key, 8));
+    for (const sample of ["", "a", "b", key, "paseo-plugins", "dotfiles"]) {
+      const index = projectAccentIndex(sample, 6);
+      assert.ok(Number.isInteger(index) && index >= 0 && index < 6, `${sample} -> ${index}`);
+    }
+    const spread = new Set(Array.from({ length: 64 }, (_, i) => projectAccentIndex(`project-${i}`, 8)));
+    assert.ok(spread.size >= 6, "keys spread across the palette");
+    assert.equal(projectAccentIndex("a", 0), 0);
+    assert.equal(projectAccentIndex("a", -3), 0);
+    assert.equal(projectAccentIndex("a", 1), 0);
+  });
+
+  it("decides when to show hosts", () => {
+    assert.equal(shouldShowHost("multi", 1), false);
+    assert.equal(shouldShowHost("multi", 2), true);
+    assert.equal(shouldShowHost("always", 1), true);
+    assert.equal(shouldShowHost("always", 0), true);
+    assert.equal(shouldShowHost("never", 5), false);
+  });
+});
+
+describe("agent roles", () => {
+  const agent = (extra = {}) => ({ provider: "claude", model: null, title: null, ...extra });
+
+  it("prefers an explicit role label", () => {
+    assert.equal(inferAgentRole(agent({ model: "claude-opus-5-5", labels: { role: "Designer" } })), "Designer");
+    assert.equal(inferAgentRole(agent({ model: "claude-opus-5-5", labels: { role: "  " } })), "Implementer");
+  });
+
+  it("maps the team's models to roles", () => {
+    assert.equal(inferAgentRole(agent({ provider: "antigravity", model: "gemini-4-neon" })), "Orchestrator");
+    assert.equal(inferAgentRole(agent({ provider: "antigravity", model: null })), "Orchestrator");
+    assert.equal(inferAgentRole(agent({ model: "claude-opus-5-5" })), "Implementer");
+    assert.equal(inferAgentRole(agent({ provider: "codex", model: "gpt-6-astra" })), "Reviewer");
+    assert.equal(inferAgentRole(agent({ provider: "codex", model: "gpt-6.1-sol" })), "Git Ops");
+    assert.equal(inferAgentRole(agent({ provider: "codex", model: "GPT-6.1-SOL" })), "Git Ops");
+  });
+
+  it("maps titles to roles", () => {
+    assert.equal(inferAgentRole(agent({ title: "Implement workspace tree" })), "Implementer");
+    assert.equal(inferAgentRole(agent({ title: "Review the plugin" })), "Reviewer");
+    assert.equal(inferAgentRole(agent({ title: "QA pass" })), "Reviewer");
+    assert.equal(inferAgentRole(agent({ title: "Git Ops: commit" })), "Git Ops");
+    assert.equal(inferAgentRole(agent({ title: "gitops" })), "Git Ops");
+    assert.equal(inferAgentRole(agent({ title: "Reviewing… no", provider: "pi" })), "Pi");
+  });
+
+  it("does not find short role words inside other words", () => {
+    assert.equal(inferAgentRole(agent({ provider: "codex", model: "console-model" })), "Codex");
+    assert.equal(inferAgentRole(agent({ title: "Quality review" })), "Claude");
+  });
+
+  it("falls back to the provider name", () => {
+    assert.equal(inferAgentRole(agent()), "Claude");
+    assert.equal(inferAgentRole(agent({ provider: "codex" })), "Codex");
+    assert.equal(inferAgentRole(agent({ provider: "opencode" })), "OpenCode");
+    assert.equal(inferAgentRole(agent({ provider: "pi" })), "Pi");
+    assert.equal(inferAgentRole(agent({ provider: "aider" })), "Aider");
+    assert.equal(inferAgentRole(agent({ provider: "" })), "Agent");
+  });
+
+  it("derives the badge state", () => {
+    const state = (status, attentionReason = null) =>
+      agentBadgeState({ status, requiresAttention: attentionReason !== null, attentionReason });
+    assert.deepEqual(state("idle", "permission"), { kind: "permission", label: "Approval" });
+    assert.deepEqual(state("running", "permission"), { kind: "permission", label: "Approval" });
+    assert.deepEqual(state("error"), { kind: "error", label: "Error" });
+    assert.deepEqual(state("idle", "error"), { kind: "error", label: "Error" });
+    assert.deepEqual(state("running"), { kind: "running", label: null });
+    assert.deepEqual(state("initializing"), { kind: "running", label: null });
+    assert.deepEqual(state("idle"), { kind: "idle", label: null });
+    assert.deepEqual(state("idle", "finished"), { kind: "idle", label: null });
+  });
+
+  const strip = (status, extra = {}) => ({
+    status,
+    requiresAttention: false,
+    attentionReason: null,
+    background: false,
+    lastActivityAt: "2026-11-30T10:00:00Z",
+    workspace: { key: "ws" },
+    ...extra,
+  });
+
+  it("filters agents for each role mode", () => {
+    assert.equal(includeInRoleStrip(strip("running"), "ws", "active"), true);
+    assert.equal(includeInRoleStrip(strip("idle"), "ws", "active"), false);
+    assert.equal(includeInRoleStrip(strip("idle", { attentionReason: "permission" }), "ws", "active"), true);
+    assert.equal(includeInRoleStrip(strip("idle"), "ws", "all"), true);
+    assert.equal(includeInRoleStrip(strip("closed"), "ws", "all"), false);
+    assert.equal(includeInRoleStrip(strip("running", { background: true }), "ws", "all"), false);
+    assert.equal(includeInRoleStrip(strip("running"), "other", "all"), false);
+    assert.equal(includeInRoleStrip(strip("running"), "ws", "never"), false);
+  });
+
+  it("orders approval, error, running, idle, then newest activity", () => {
+    const list = [
+      strip("idle", { id: "idle-new", lastActivityAt: "2026-11-30T12:00:00Z" }),
+      strip("running", { id: "run-old", lastActivityAt: "2026-11-30T08:00:00Z" }),
+      strip("running", { id: "run-new", lastActivityAt: "2026-11-30T11:00:00Z" }),
+      strip("error", { id: "err" }),
+      strip("idle", { id: "perm", attentionReason: "permission" }),
+      strip("idle", { id: "idle-old", lastActivityAt: "2026-11-29T12:00:00Z" }),
+    ];
+    assert.deepEqual(
+      [...list].sort(compareStripAgents).map((item) => item.id),
+      ["perm", "err", "run-new", "run-old", "idle-new", "idle-old"],
+    );
+  });
+});
+
+describe("indicators", () => {
+  it("rolls up by priority and ignores done", () => {
+    const rollup = rollupIndicators(["done", "running", "needs_input", "running"]);
+    assert.equal(rollup.top, "needs_input");
+    assert.equal(rollup.counts.running, 2);
+    assert.equal(rollup.counts.done, 1);
+    assert.equal(rollupIndicators(["done", "done"]).top, null);
+    assert.equal(rollupIndicators(["attention", "failed", "needs_input"]).top, "failed");
+    assert.equal(rollupIndicators(["running", "attention"]).top, "attention");
+  });
+
+  it("maps tones danger > warning > info > muted", () => {
+    assert.equal(indicatorTone("failed"), "danger");
+    assert.equal(indicatorTone("needs_input"), "warning");
+    assert.equal(indicatorTone("attention"), "warning");
+    assert.equal(indicatorTone("running"), "info");
+    assert.equal(indicatorTone("done"), "muted");
+    assert.equal(indicatorTone(null), "muted");
+  });
+
+  it("summarizes the top indicator", () => {
+    assert.equal(rollupSummary(rollupIndicators(["needs_input", "running"])), "1 input");
+    assert.equal(rollupSummary(rollupIndicators(["running", "running"])), "2 running");
+    assert.equal(rollupSummary(rollupIndicators(["done"])), null);
+  });
+});
+
+describe("compareWorkspaces", () => {
+  const w = (id, title, createdAt, lastPromptAt = null) => ({ id, title, name: id, createdAt, lastPromptAt });
+  const a = w("a", "Alpha", "2026-01-01T00:00:00Z", "2026-03-01T00:00:00Z");
+  const b = w("b", "beta", "2026-02-01T00:00:00Z");
+  const c = w("c", null, null);
+  const sorted = (order, list) => [...list].sort(compareWorkspaces(order)).map((item) => item.id);
+
+  it("orders recent by latest prompt or creation", () => {
+    assert.deepEqual(sorted("recent", [c, b, a]), ["a", "b", "c"]);
+  });
+
+  it("orders created newest first with missing dates last", () => {
+    assert.deepEqual(sorted("created", [a, c, b]), ["b", "a", "c"]);
+  });
+
+  it("orders by name case-insensitively and numerically", () => {
+    const n2 = w("n2", "task 2", null);
+    const n10 = w("n10", "task 10", null);
+    assert.deepEqual(sorted("name", [b, n10, a, n2]), ["a", "b", "n2", "n10"]);
+  });
+
+  it("falls back to name for ties", () => {
+    const x = w("x", "Zed", "2026-01-01T00:00:00Z");
+    const y = w("y", "Ann", "2026-01-01T00:00:00Z");
+    assert.deepEqual(sorted("created", [x, y]), ["y", "x"]);
+  });
+});
+
+describe("matchesSearch", () => {
+  const ws = { title: "Fix login", name: "ws-42", branch: "feat/auth-flow", projectDisplayName: "dotfiles" };
+  it("matches every token across fields", () => {
+    assert.equal(matchesSearch(ws, ""), true);
+    assert.equal(matchesSearch(ws, "LOGIN"), true);
+    assert.equal(matchesSearch(ws, "auth dot"), true);
+    assert.equal(matchesSearch(ws, "ws-42"), true);
+    assert.equal(matchesSearch(ws, "login missing"), false);
+    assert.equal(matchesSearch({ ...ws, title: null, branch: null }, "auth"), false);
+  });
+});
+
+describe("collapse keys", () => {
+  it("toggles, adds, and prunes", () => {
+    assert.deepEqual(toggleKey(["a"], "b"), ["a", "b"]);
+    assert.deepEqual(toggleKey(["a", "b"], "a"), ["b"]);
+    assert.deepEqual(withKeys(["a"], ["a", "b"]).sort(), ["a", "b"]);
+  });
+});
+
+describe("hostIdOfKey", () => {
+  it("reads the host of Paseo ref keys", () => {
+    assert.equal(hostIdOfKey(JSON.stringify(["srv-1", "ws-9"])), "srv-1");
+    assert.equal(hostIdOfKey(JSON.stringify(["srv:with:colons", "x"])), "srv:with:colons");
+  });
+
+  it("returns null for anything else", () => {
+    assert.equal(hostIdOfKey("plain-key"), null);
+    assert.equal(hostIdOfKey("[not json"), null);
+    assert.equal(hostIdOfKey(JSON.stringify([1, "x"])), null);
+    assert.equal(hostIdOfKey(JSON.stringify(["only-one"])), null);
+  });
+});
+
+describe("pruneKeys", () => {
+  const k = (host, id) => JSON.stringify([host, id]);
+
+  it("prunes deleted keys on online hosts that have loaded", () => {
+    const live = new Set([k("on", "a")]);
+    assert.deepEqual(pruneKeys([k("on", "a"), k("on", "deleted")], live, new Set(["on"])), [k("on", "a")]);
+  });
+
+  it("preserves keys of offline, connecting, or errored hosts", () => {
+    const live = new Set([k("on", "a")]);
+    const keys = [k("off", "x"), k("connecting", "y"), k("err", "z"), k("on", "gone")];
+    assert.deepEqual(pruneKeys(keys, live, ["on"]), [k("off", "x"), k("connecting", "y"), k("err", "z")]);
+  });
+
+  it("preserves keys of an online host that has not delivered entities yet", () => {
+    const keys = [k("on", "x"), k("loaded", "gone")];
+    const live = new Set([k("loaded", "a")]);
+    assert.deepEqual(pruneKeys(keys, live, new Set(["on", "loaded"])), [k("on", "x")]);
+    assert.deepEqual(pruneKeys(keys, new Set(), new Set(["on", "loaded"])), keys);
+  });
+
+  it("preserves keys without a recognizable host", () => {
+    assert.deepEqual(pruneKeys(["legacy"], new Set([k("on", "a")]), ["on"]), ["legacy"]);
+  });
+});
+
+describe("settings queue", () => {
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+  /** A store with revision checks, like useSettings. `observe` plays the role of a render. */
+  function fakeStore(initial, { reject = false } = {}) {
+    let values = initial;
+    let revision = 0;
+    const saves = [];
+    const store = {
+      saves,
+      reloads: 0,
+      get values() {
+        return values;
+      },
+      snapshot() {
+        return { values, revision: String(revision), save: store.save, reload: store.reload };
+      },
+      async save(next, from) {
+        saves.push({ next, from });
+        if (reject || from !== String(revision)) return false;
+        values = next;
+        revision += 1;
+        return true;
+      },
+      async reload() {
+        store.reloads += 1;
+      },
+      externalWrite(change) {
+        values = change(values);
+        revision += 1;
+      },
+    };
+    return store;
+  }
+
+  const toggle = (key) => (current) => ({ ...current, keys: toggleKey(current.keys, key) });
+  const setFlag = (flag) => (current) => ({ ...current, flag });
+
+  it("composes updaters in order", () => {
+    assert.deepEqual(composeUpdaters({ keys: [] }, [toggle("a"), toggle("b"), toggle("a")]), { keys: ["b"] });
+    assert.deepEqual(composeUpdaters({ n: 1 }, []), { n: 1 });
+  });
+
+  it("waits for a snapshot before saving", async () => {
+    const store = fakeStore({ keys: [] });
+    const queue = createSettingsQueue();
+    queue.enqueue(toggle("a"));
+    assert.deepEqual(queue.view({ keys: [] }), { keys: ["a"] });
+    await tick();
+    assert.equal(store.saves.length, 0);
+    queue.observe(store.snapshot());
+    await tick();
+    assert.deepEqual(store.values, { keys: ["a"] });
+  });
+
+  it("saves the next batch against the new revision and onto the new values", async () => {
+    const store = fakeStore({ keys: [], flag: false });
+    const queue = createSettingsQueue();
+    queue.observe(store.snapshot());
+    queue.enqueue(toggle("a"));
+    queue.enqueue(toggle("b")); // still in flight: queued
+    await tick();
+    assert.equal(store.saves.length, 1);
+    assert.deepEqual(queue.view(store.values), { keys: ["a", "b"], flag: false });
+    // Another writer (the settings screen) changes a field before this client re-renders.
+    store.externalWrite(setFlag(true));
+    queue.observe(store.snapshot());
+    await tick();
+    assert.equal(store.saves.length, 2);
+    assert.equal(store.saves[1].from, "2");
+    assert.deepEqual(store.values, { keys: ["a", "b"], flag: true });
+    queue.observe(store.snapshot());
+    assert.equal(queue.pendingCount(), 0);
+    assert.deepEqual(queue.view({}), { keys: ["a", "b"], flag: true });
+  });
+
+  it("re-applies updaters onto fresh values after a conflict", async () => {
+    const store = fakeStore({ keys: ["x"], flag: false });
+    const queue = createSettingsQueue();
+    queue.observe(store.snapshot()); // revision 0
+    store.externalWrite(setFlag(true)); // store moves to 1; this client has not seen it
+    queue.enqueue(toggle("a"));
+    await tick();
+    assert.equal(store.saves[0].from, "0");
+    assert.equal(store.reloads, 1);
+    assert.deepEqual(store.values, { keys: ["x"], flag: true }, "stale document must not overwrite");
+    queue.observe(store.snapshot()); // the reload re-renders with revision 1
+    await tick();
+    assert.deepEqual(store.values, { keys: ["x", "a"], flag: true });
+    assert.equal(store.saves.length, 2);
+  });
+
+  it("keeps queued updates across an unmount and drains them on the next snapshot", async () => {
+    const store = fakeStore({ keys: [] });
+    const queue = createSettingsQueue();
+    queue.observe(store.snapshot());
+    queue.enqueue(toggle("a"));
+    queue.enqueue(toggle("b"));
+    await tick();
+    // The component unmounted: nothing observes the new revision for a while.
+    await tick();
+    assert.equal(store.saves.length, 1);
+    assert.equal(queue.pendingCount(), 2);
+    queue.observe(store.snapshot()); // any instance mounts again
+    await tick();
+    assert.deepEqual(store.values, { keys: ["a", "b"] });
+  });
+
+  it("drains immediately when the new revision was observed before the save settled", async () => {
+    const store = fakeStore({ keys: [] });
+    const queue = createSettingsQueue();
+    queue.observe(store.snapshot());
+    const originalSave = store.save;
+    let release;
+    store.save = (next, from) =>
+      new Promise((resolve) => {
+        release = async () => resolve(await originalSave(next, from));
+      });
+    queue.observe(store.snapshot());
+    queue.enqueue(toggle("a"));
+    queue.enqueue(toggle("b"));
+    store.save = originalSave;
+    await release();
+    queue.observe(store.snapshot()); // render with revision 1 lands while the promise is resolving
+    await tick();
+    await tick();
+    assert.deepEqual(store.values, { keys: ["a", "b"] });
+  });
+
+  it("never applies a saved toggle twice in the view", async () => {
+    const store = fakeStore({ keys: [] });
+    const queue = createSettingsQueue();
+    queue.observe(store.snapshot());
+    queue.enqueue(toggle("a"));
+    await tick();
+    assert.deepEqual(queue.view({ keys: [] }), { keys: ["a"] }, "unconfirmed save stays visible");
+    queue.observe(store.snapshot());
+    assert.deepEqual(queue.view({ keys: [] }), { keys: ["a"] });
+  });
+
+  it("drops a batch after repeated rejections without stalling", async () => {
+    const store = fakeStore({ keys: [] }, { reject: true });
+    const dropped = [];
+    const queue = createSettingsQueue({ onDrop: (error) => dropped.push(error), schedule: (run) => setImmediate(run) });
+    queue.observe(store.snapshot());
+    queue.enqueue(toggle("a"));
+    for (let i = 0; i < MAX_SAVE_ATTEMPTS * 4; i += 1) await tick();
+    assert.equal(store.saves.length, MAX_SAVE_ATTEMPTS);
+    assert.equal(dropped.length, 1);
+    assert.equal(queue.pendingCount(), 0);
+  });
+
+  it("notifies subscribers on changes", () => {
+    const queue = createSettingsQueue();
+    let calls = 0;
+    const unsubscribe = queue.subscribe(() => (calls += 1));
+    const before = queue.version();
+    queue.enqueue(toggle("a"));
+    assert.ok(calls >= 1);
+    assert.notEqual(queue.version(), before);
+    unsubscribe();
+  });
+});
+
+describe("structure encoding", () => {
+  const snapshot = (key, extra = {}) => ({
+    ref: { key },
+    project: { key: "proj-1" },
+    projectDisplayName: "Paseo plugins",
+    parentWorkspace: null,
+    indicator: "done",
+    pinnedAt: null,
+    background: false,
+    ...extra,
+  });
+
+  it("round-trips through grouped query results", () => {
+    const list = [
+      snapshot("root", { pinnedAt: "2026-01-01" }),
+      snapshot("child", { parentWorkspace: { key: "root" }, indicator: "running" }),
+      snapshot("helper", { parentWorkspace: { key: "root" }, background: true, indicator: "weird" }),
+      snapshot("other", { project: { key: "proj-2" }, projectDisplayName: "dotfiles" }),
+    ];
+    // Emulate the SDK projection: groups keyed in first-seen order, items in input order.
+    const groups = new Map();
+    for (const item of list) {
+      for (const value of structureGroupKeys(item)) {
+        const descriptor = typeof value === "string" ? { key: value } : value;
+        if (!groups.has(descriptor.key)) groups.set(descriptor.key, { key: descriptor.key, title: descriptor.title ?? null, items: [] });
+        groups.get(descriptor.key).items.push(item.ref);
+      }
+    }
+    const structure = decodeStructure([...groups.values()]);
+    assert.deepEqual(
+      structure.entries.map((entry) => [entry.key, entry.parentKey, entry.projectKey, entry.indicator, entry.pinned, entry.background]),
+      [
+        ["root", null, "proj-1", "done", true, false],
+        ["child", "root", "proj-1", "running", false, false],
+        ["helper", "root", "proj-1", "done", false, true],
+        ["other", null, "proj-2", "done", false, false],
+      ],
+    );
+    assert.equal(structure.projectTitles.get("proj-2"), "dotfiles");
+    assert.equal(structure.refs.get("child").key, "child");
+  });
+
+  it("keeps keys that contain the prefix separator", () => {
+    const structure = decodeStructure([
+      { key: "all", title: null, items: [{ key: "h:1" }, { key: "h:2" }] },
+      { key: "parent:h:1", title: null, items: [{ key: "h:2" }] },
+      { key: "project:host:p", title: "P", items: [{ key: "h:1" }, { key: "h:2" }] },
+    ]);
+    assert.equal(structure.entries[1].parentKey, "h:1");
+    assert.equal(structure.entries[1].projectKey, "host:p");
+  });
+
+  it("returns nothing for no groups", () => {
+    assert.deepEqual(decodeStructure([]).entries, []);
+  });
+});
+
+describe("buildTree", () => {
+  it("nests children recursively under parents within projects", () => {
+    const tree = buildTree([e("a"), e("a1", "a"), e("a1x", "a1"), e("b"), e("c", null, "p2")]);
+    assert.deepEqual(outline(tree), ["#p1", "a", "  a1", "    a1x", "b", "#p2", "c"]);
+    const a = workspaceRows(tree).find((row) => row.workspaceKey === "a");
+    assert.equal(a.childCount, 1);
+    assert.equal(a.descendantCount, 2);
+    const project = tree.rows[0];
+    assert.equal(project.rootCount, 2);
+    assert.equal(project.totalCount, 4);
+    assert.deepEqual([...tree.parentKeys].sort(), ["a", "a1"]);
+    assert.equal(tree.total, 5);
+  });
+
+  it("keeps cross-project children under their parent with a project flag", () => {
+    const tree = buildTree([e("parent", null, "plugins"), e("child", "parent", "dotfiles")]);
+    assert.deepEqual(outline(tree), ["#plugins", "parent", "  child"]);
+    const child = workspaceRows(tree).find((row) => row.workspaceKey === "child");
+    assert.equal(child.crossProject, true);
+    assert.equal(workspaceRows(tree)[0].crossProject, false);
+    assert.deepEqual(tree.projectKeys, ["plugins"]);
+  });
+
+  it("promotes children of archived parents to roots in their own project", () => {
+    const tree = buildTree([e("orphan", "gone", "p2"), e("x")]);
+    assert.deepEqual(outline(tree), ["#p2", "orphan", "#p1", "x"]);
+    assert.equal(workspaceRows(tree)[0].detached, "archived");
+    assert.equal(workspaceRows(tree)[1].detached, null);
+  });
+
+  it("hides background workspaces and marks their children as hidden-parent roots", () => {
+    const entries = [e("bg", null, "p1", { background: true }), e("kid", "bg")];
+    const hidden = buildTree(entries);
+    assert.deepEqual(outline(hidden), ["#p1", "kid"]);
+    assert.equal(workspaceRows(hidden)[0].detached, "hidden");
+    const shown = buildTree(entries, { showBackground: true });
+    assert.deepEqual(outline(shown), ["#p1", "bg", "  kid"]);
+  });
+
+  it("survives parent cycles and self-parents", () => {
+    const tree = buildTree([e("a", "b"), e("b", "a"), e("self", "self"), e("c", "a")]);
+    const keys = workspaceRows(tree).map((row) => row.workspaceKey);
+    assert.deepEqual([...keys].sort(), ["a", "b", "c", "self"]);
+    assert.equal(new Set(keys).size, keys.length);
+    assert.deepEqual(outline(tree), ["#p1", "a", "  b", "  c", "self"]);
+  });
+
+  it("caps the visual indent but keeps logical depth", () => {
+    const chain = [e("d0")];
+    for (let i = 1; i <= 7; i += 1) chain.push(e(`d${i}`, `d${i - 1}`));
+    const rows = workspaceRows(buildTree(chain));
+    assert.equal(rows.at(-1).depth, 7);
+    assert.equal(rows.at(-1).indent, MAX_INDENT_DEPTH);
+  });
+
+  it("collapses parents with a rollup and active indicator", () => {
+    const entries = [
+      e("root"),
+      e("k1", "root", "p1", { indicator: "running" }),
+      e("k2", "root", "p1", { indicator: "needs_input" }),
+      e("k2a", "k2", "p1", { indicator: "failed" }),
+    ];
+    const tree = buildTree(entries, { collapsedWorkspaceKeys: ["root"], activeKey: "k2a" });
+    assert.deepEqual(outline(tree), ["#p1", "root"]);
+    const root = workspaceRows(tree)[0];
+    assert.equal(root.collapsed, true);
+    assert.equal(root.descendantCount, 3);
+    assert.equal(root.rollup.top, "failed");
+    assert.equal(root.containsActive, true);
+    const open = workspaceRows(buildTree(entries, { activeKey: "k2a" }))[0];
+    assert.equal(open.containsActive, false);
+  });
+
+  it("ignores collapse keys for workspaces without children", () => {
+    const tree = buildTree([e("leaf")], { collapsedWorkspaceKeys: ["leaf"] });
+    assert.equal(workspaceRows(tree)[0].collapsed, false);
+  });
+
+  it("collapses projects and flags the active workspace inside", () => {
+    const tree = buildTree([e("a"), e("b", null, "p2")], { collapsedProjectKeys: ["p1"], activeKey: "a" });
+    assert.deepEqual(outline(tree), ["#p1", "#p2", "b"]);
+    assert.equal(tree.rows[0].collapsed, true);
+    assert.equal(tree.rows[0].containsActive, true);
+  });
+
+  it("lists pinned workspaces while keeping them in the tree", () => {
+    const tree = buildTree([e("a"), e("a1", "a", "p1", { pinned: true })]);
+    assert.deepEqual(tree.pinned, ["a1"]);
+    assert.deepEqual(outline(tree), ["#p1", "a", "  a1"]);
+  });
+
+  it("orders projects by name only for the name sort", () => {
+    const entries = [e("z", null, "pz"), e("a", null, "pa")];
+    const titles = new Map([
+      ["pz", "Zulu"],
+      ["pa", "alpha"],
+    ]);
+    assert.deepEqual(buildTree(entries, { projectTitles: titles }).projectKeys, ["pz", "pa"]);
+    assert.deepEqual(buildTree(entries, { projectTitles: titles, sortOrder: "name" }).projectKeys, ["pa", "pz"]);
+    assert.equal(buildTree(entries, { projectTitles: titles }).rows[0].title, "Zulu");
+  });
+
+  it("appends empty projects after filled ones", () => {
+    const tree = buildTree([e("a")], {
+      extraProjects: [
+        { key: "p1", title: "One" },
+        { key: "empty-b", title: "Bravo" },
+        { key: "empty-a", title: "Alpha" },
+      ],
+    });
+    assert.deepEqual(tree.projectKeys, ["p1", "empty-a", "empty-b"]);
+    const empty = tree.rows.find((row) => row.kind === "project" && row.projectKey === "empty-a");
+    assert.equal(empty.title, "Alpha");
+    assert.equal(empty.totalCount, 0);
+  });
+
+  it("returns no rows for no workspaces", () => {
+    const tree = buildTree([]);
+    assert.deepEqual(tree.rows, []);
+    assert.deepEqual(tree.pinned, []);
+  });
+});
+
+describe("summarizeChildren", () => {
+  const entries = [
+    e("root"),
+    e("k1", "root", "p1", { indicator: "running" }),
+    e("k2", "root", "p1", { indicator: "running" }),
+    e("k1a", "k1", "p1", { indicator: "needs_input" }),
+    e("bg", "root", "p1", { background: true, indicator: "failed" }),
+  ];
+
+  it("counts direct children and rolls up all descendants", () => {
+    const summary = summarizeChildren(entries, "root");
+    assert.equal(summary.childCount, 2);
+    assert.equal(summary.rollup.top, "needs_input");
+    assert.equal(summary.rollup.counts.running, 2);
+  });
+
+  it("includes background children when asked", () => {
+    const summary = summarizeChildren(entries, "root", true);
+    assert.equal(summary.childCount, 3);
+    assert.equal(summary.rollup.top, "failed");
+  });
+
+  it("terminates on cycles", () => {
+    const summary = summarizeChildren([e("a", "b"), e("b", "a")], "a");
+    assert.equal(summary.childCount, 1);
+    assert.equal(summary.rollup.counts.done, 1);
+  });
+
+  it("is empty for leaves", () => {
+    assert.equal(summarizeChildren(entries, "k2").childCount, 0);
+  });
+});
+
+describe("formatHierarchyBadge", () => {
+  const none = rollupIndicators([]);
+
+  it("renders nothing for standalone workspaces", () => {
+    assert.equal(formatHierarchyBadge({ childCount: 0 }), null);
+  });
+
+  it("names the parent of a child", () => {
+    const badge = formatHierarchyBadge({ parentTitle: "Refactor the sidebar view code", childCount: 0 });
+    assert.equal(badge.label, "↳ Refactor the side…");
+    assert.equal(badge.icon, "CornerDownRight");
+    assert.equal(badge.tone, "muted");
+    assert.match(badge.accessibilityLabel, /Child of Refactor the sidebar view code/);
+  });
+
+  it("marks archived parents", () => {
+    const badge = formatHierarchyBadge({ parentTitle: null, childCount: 0 });
+    assert.equal(badge.label, "↳ Archived parent");
+  });
+
+  it("counts children with an attention rollup", () => {
+    assert.equal(formatHierarchyBadge({ childCount: 7, rollup: none }).label, "7 sub");
+    assert.equal(formatHierarchyBadge({ childCount: 7, rollup: none }).icon, "GitFork");
+    const input = formatHierarchyBadge({ childCount: 7, rollup: rollupIndicators(["needs_input", "running"]) });
+    assert.equal(input.label, "7 sub · 1 input");
+    assert.equal(input.tone, "warning");
+    const running = formatHierarchyBadge({ childCount: 7, rollup: rollupIndicators(["running", "running"]) });
+    assert.equal(running.label, "7 sub · 2 running");
+    assert.equal(running.tone, "info");
+    const failed = formatHierarchyBadge({ childCount: 2, rollup: rollupIndicators(["failed", "needs_input"]) });
+    assert.equal(failed.tone, "danger");
+    assert.equal(formatHierarchyBadge({ childCount: 1, rollup: none }).accessibilityLabel, "1 child workspace");
+  });
+
+  it("combines child and parent roles", () => {
+    const badge = formatHierarchyBadge({ parentTitle: "Parent", childCount: 3, rollup: none });
+    assert.equal(badge.label, "↳ Parent · 3 sub");
+    assert.equal(badge.icon, "CornerDownRight");
+  });
+});

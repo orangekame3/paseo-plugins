@@ -1,0 +1,9 @@
+{
+  "id": "workspace-tree",
+  "name": "Workspace Tree",
+  "description": "Show parent and child workspaces as a collapsible tree in the sidebar, with hierarchy badges on default workspace rows.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.18.0"
+  }
+}
