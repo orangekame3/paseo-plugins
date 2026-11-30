@@ -1,0 +1,9 @@
+{
+  "id": "live-markdown",
+  "name": "Live Markdown",
+  "description": "Preview Markdown files with automatic re-rendering on disk changes, manual reload, and a Preview/Source toggle.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.13.0"
+  }
+}
