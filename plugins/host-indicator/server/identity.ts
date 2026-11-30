@@ -43,5 +43,6 @@ export function buildHostIdentity(info: HostInfo, values: HostIndicatorSettingsV
     tone: values.tone,
     showHeaderButton: values.showHeaderButton,
     showSidebarBadge: values.showSidebarBadge,
+    showComposerPill: values.showComposerPill,
   };
 }

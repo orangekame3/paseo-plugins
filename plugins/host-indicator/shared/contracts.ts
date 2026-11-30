@@ -15,6 +15,7 @@ export const hostIdentitySchema = z.object({
   tone: z.string(),
   showHeaderButton: z.boolean(),
   showSidebarBadge: z.boolean(),
+  showComposerPill: z.boolean(),
 });
 export type HostIdentity = z.infer<typeof hostIdentitySchema>;
 

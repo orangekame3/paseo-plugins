@@ -29,6 +29,7 @@ export interface HostDisplay {
   tone: HostTone;
   showHeaderButton: boolean;
   showSidebarBadge: boolean;
+  showComposerPill: boolean;
   identity: HostIdentity | null;
 }
 
@@ -56,6 +57,7 @@ export function useHostDisplay(fallbackLabel: string): HostDisplay {
             tone: asHostTone(identity.tone),
             showHeaderButton: identity.showHeaderButton,
             showSidebarBadge: identity.showSidebarBadge,
+            showComposerPill: identity.showComposerPill,
           }
         : DEFAULTS;
   const hostname = identity?.hostname ?? "";
@@ -69,6 +71,7 @@ export function useHostDisplay(fallbackLabel: string): HostDisplay {
     tone: values.tone,
     showHeaderButton: values.showHeaderButton,
     showSidebarBadge: values.showSidebarBadge,
+    showComposerPill: values.showComposerPill,
     identity,
   };
 }

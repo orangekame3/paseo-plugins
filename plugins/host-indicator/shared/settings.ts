@@ -26,6 +26,7 @@ export const hostIndicatorSettings = defineSettings({
     tone: z.enum(HOST_TONES).default("info"),
     showHeaderButton: z.boolean().default(true),
     showSidebarBadge: z.boolean().default(true),
+    showComposerPill: z.boolean().default(true),
   }),
 });
 

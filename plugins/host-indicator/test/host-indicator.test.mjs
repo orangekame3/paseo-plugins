@@ -22,7 +22,7 @@ const { FALLBACK_HOST_LABEL, HOST_ICONS, HOST_TONES, hostIndicatorSettings, reso
 const { getHostIdentityRpc, hostIdentitySchema, hostIdentitySubscription } = await import("../shared/contracts.ts");
 const { buildHostIdentity, collectHostInfo } = await import("../server/identity.ts");
 const { streamHostIdentity } = await import("../server/identity-stream.ts");
-const { createWorkspaceSync } = await import("../client/workspace-sync.ts");
+const { createIdSync, toAgentPage, toWorkspacePage } = await import("../client/id-sync.ts");
 
 const defaults = () => hostIndicatorSettings.schema.parse({});
 const tick = () => new Promise((r) => setImmediate(r));
@@ -51,9 +51,18 @@ describe("settings schema", () => {
       tone: "info",
       showHeaderButton: true,
       showSidebarBadge: true,
+      showComposerPill: true,
     });
     assert.equal(hostIndicatorSettings.id, "config");
     assert.equal(hostIndicatorSettings.scope, "host");
+  });
+
+  it("keeps settings stored before showComposerPill existed valid", () => {
+    const stored = { label: "Box", icon: "Cloud", tone: "warning", showHeaderButton: false, showSidebarBadge: true };
+    const parsed = hostIndicatorSettings.schema.safeParse(stored);
+    assert.equal(parsed.success, true);
+    assert.deepEqual(parsed.data, { ...stored, showComposerPill: true });
+    assert.equal(hostIndicatorSettings.schema.parse({ showComposerPill: false }).showComposerPill, false);
   });
 
   it("accepts every offered icon and tone", () => {
@@ -70,6 +79,8 @@ describe("settings schema", () => {
       { label: "x".repeat(49) },
       { showHeaderButton: "yes" },
       { showSidebarBadge: 1 },
+      { showComposerPill: "no" },
+      { showComposerPill: null },
     ];
     for (const value of bad) assert.equal(hostIndicatorSettings.schema.safeParse(value).success, false, JSON.stringify(value));
     assert.equal(hostIndicatorSettings.schema.safeParse({ label: "x".repeat(48) }).success, true);
@@ -132,6 +143,7 @@ describe("server identity", () => {
       tone: "info",
       showHeaderButton: true,
       showSidebarBadge: true,
+      showComposerPill: true,
     });
     assert.equal(hostIdentitySchema.safeParse(identity).success, true);
   });
@@ -144,6 +156,15 @@ describe("server identity", () => {
     assert.equal(identity.tone, "warning");
     assert.equal(identity.showHeaderButton, false);
     assert.equal(identity.showSidebarBadge, true);
+    assert.equal(identity.showComposerPill, true);
+  });
+
+  it("carries showComposerPill into the identity and its schema", () => {
+    const identity = buildHostIdentity(collectHostInfo(fakeOs()), { ...defaults(), showComposerPill: false });
+    assert.equal(identity.showComposerPill, false);
+    assert.equal(hostIdentitySchema.safeParse(identity).success, true);
+    const { showComposerPill: _omitted, ...withoutPill } = identity;
+    assert.equal(hostIdentitySchema.safeParse(withoutPill).success, false);
   });
 
   it("labels an unnamed host generically", () => {
@@ -212,6 +233,27 @@ describe("identity stream", () => {
     assert.equal(events.length, 3);
   });
 
+  it("re-pushes when only showComposerPill changes", async () => {
+    const fake = fakeSource(ready());
+    const events = [];
+    streamHostIdentity({
+      source: fake.source,
+      defaults: defaults(),
+      resolve,
+      push: async (event) => void events.push(event),
+      signal: new AbortController().signal,
+      log: () => {},
+    });
+    await tick();
+    fake.emit(ready({ showComposerPill: false }));
+    fake.emit(ready({ showComposerPill: false }));
+    fake.emit(ready({ showComposerPill: true }));
+    assert.deepEqual(
+      events.map((e) => e.showComposerPill),
+      [true, false, true],
+    );
+  });
+
   it("never attaches a settings listener when the signal is already aborted", async () => {
     let subscribed = 0;
     let reads = 0;
@@ -260,9 +302,10 @@ describe("identity stream", () => {
   });
 });
 
-describe("workspace sync", () => {
+describe("id sync (workspace and agent lists)", () => {
+  // Workspace-style pages: the value carries nothing beyond the ID.
   const page = (ids, nextCursor = null) => ({
-    entries: ids.map((id) => ({ id })),
+    entries: ids.map((id) => ({ id, value: true })),
     pageInfo: { hasMore: nextCursor !== null, nextCursor },
   });
   function deferred() {
@@ -280,8 +323,9 @@ describe("workspace sync", () => {
     const removed = [];
     const fetched = [];
     const controller = new AbortController();
-    const sync = createWorkspaceSync({
+    const sync = createIdSync({
       add: (id) => added.push(id),
+      change: () => assert.fail("workspace values never change"),
       remove: (id) => removed.push(id),
       fetchPage: async (cursor) => {
         fetched.push(cursor);
@@ -294,7 +338,7 @@ describe("workspace sync", () => {
     });
     return { sync, added, removed, fetched, controller };
   }
-  const active = (sync) => [...sync.active].sort();
+  const active = (sync) => [...sync.active.keys()].sort();
 
   it("loads every page and adds a button per workspace", async () => {
     const t = setup({ c1: page(["b1", "b2"], "c2"), c2: page(["c1"]) });
@@ -348,7 +392,7 @@ describe("workspace sync", () => {
     const t = setup({ c1: () => gate.promise });
     await t.sync.snapshot(page(["a", "b"]));
     const pending = t.sync.snapshot(page(["a"], "c1"));
-    t.sync.upsert("created"); // not on any page yet
+    t.sync.upsert("created", true); // not on any page yet
     t.sync.delete("a"); // deleted after the first page listed it
     gate.resolve(page(["a", "b"])); // stale page still lists a
     await pending;
@@ -366,7 +410,7 @@ describe("workspace sync", () => {
     assert.deepEqual(t.fetched, ["c1"]);
     assert.deepEqual(active(t.sync), ["a"]);
     await t.sync.snapshot(page(["late"]));
-    t.sync.upsert("late2");
+    t.sync.upsert("late2", true);
     assert.deepEqual(active(t.sync), ["a"]);
   });
 
@@ -384,13 +428,13 @@ describe("workspace sync", () => {
     const t = setup({ c1: () => gate.promise, bad: () => failing.promise });
 
     // Outside any reconciliation nothing is retained.
-    t.sync.upsert("x");
+    t.sync.upsert("x", true);
     t.sync.delete("x");
     assert.equal(t.sync.trackedCount, 0);
 
     const pending = t.sync.snapshot(page(["a"], "c1"));
     t.sync.delete("gone");
-    t.sync.upsert("new");
+    t.sync.upsert("new", true);
     assert.equal(t.sync.trackedCount, 2);
     gate.resolve(page(["b"]));
     await pending;
@@ -399,7 +443,7 @@ describe("workspace sync", () => {
 
     // Deletes after completion are not retained.
     for (let i = 0; i < 50; i += 1) {
-      t.sync.upsert(`w${i}`);
+      t.sync.upsert(`w${i}`, true);
       t.sync.delete(`w${i}`);
     }
     assert.equal(t.sync.trackedCount, 0);
@@ -429,13 +473,125 @@ describe("workspace sync", () => {
     assert.equal(t.sync.trackedCount, 0);
   });
 
+  it("maps list pages without side effects", () => {
+    const info = { hasMore: true, nextCursor: "c" };
+    assert.deepEqual(toWorkspacePage({ entries: [{ id: "w1", name: "x" }], pageInfo: info }), {
+      entries: [{ id: "w1", value: true }],
+      pageInfo: info,
+    });
+    assert.deepEqual(
+      toAgentPage({
+        entries: [
+          { agent: { id: "a1", workspaceId: "w1" } },
+          { agent: { id: "a2", workspaceId: null } },
+          { agent: { id: "a3" } },
+        ],
+        pageInfo: info,
+      }),
+      { entries: [{ id: "a1", value: "w1" }], pageInfo: info },
+    );
+  });
+
   it("applies upserts and deletes idempotently", async () => {
     const t = setup();
-    t.sync.upsert("w");
-    t.sync.upsert("w");
+    t.sync.upsert("w", true);
+    t.sync.upsert("w", true);
     t.sync.delete("w");
     t.sync.delete("w");
     assert.deepEqual(t.added, ["w"]);
     assert.deepEqual(t.removed, ["w"]);
+  });
+});
+
+describe("composer pill agent sync", () => {
+  const agentPage = (agents, nextCursor = null) =>
+    toAgentPage({
+      entries: agents.map(([id, workspaceId]) => ({ agent: { id, workspaceId } })),
+      pageInfo: { hasMore: nextCursor !== null, nextCursor },
+    });
+  function deferred() {
+    let resolve;
+    const promise = new Promise((res) => (resolve = res));
+    return { promise, resolve };
+  }
+
+  /** Mirrors index.client.tsx: one pill per agent, moved by removing and re-adding it. */
+  function setup(pages = {}) {
+    const pills = new Map();
+    const log = [];
+    const sync = createIdSync({
+      add: (id, workspaceId) => {
+        pills.set(id, workspaceId);
+        log.push(["add", id, workspaceId]);
+      },
+      change: (id, workspaceId) => {
+        pills.set(id, workspaceId);
+        log.push(["move", id, workspaceId]);
+      },
+      remove: (id) => {
+        pills.delete(id);
+        log.push(["remove", id]);
+      },
+      fetchPage: (cursor) => pages[cursor](),
+      signal: new AbortController().signal,
+      log: () => {},
+    });
+    return { sync, pills, log };
+  }
+
+  it("regression: a stale page does not undo a live workspace move", async () => {
+    const late = deferred();
+    const t = setup({ c1: () => late.promise });
+    await t.sync.snapshot(agentPage([["agent-1", "old-workspace"]]));
+    assert.equal(t.pills.get("agent-1"), "old-workspace");
+
+    // Reconnect: paging is in flight while the agent moves.
+    const pending = t.sync.snapshot(agentPage([["other", "w"]], "c1"));
+    t.sync.upsert("agent-1", "new-workspace");
+    assert.equal(t.pills.get("agent-1"), "new-workspace");
+
+    // The late page was read before the move and still lists the old workspace.
+    late.resolve(agentPage([["agent-1", "old-workspace"]]));
+    await pending;
+    assert.equal(t.pills.get("agent-1"), "new-workspace");
+    assert.deepEqual(t.log.filter(([, id]) => id === "agent-1"), [
+      ["add", "agent-1", "old-workspace"],
+      ["move", "agent-1", "new-workspace"],
+    ]);
+  });
+
+  it("regression: a superseded epoch's page does not undo a move", async () => {
+    const stale = deferred();
+    const t = setup({ old: () => stale.promise, fresh: async () => agentPage([["agent-1", "new-workspace"]]) });
+    await t.sync.snapshot(agentPage([["agent-1", "old-workspace"]]));
+    const older = t.sync.snapshot(agentPage([], "old"));
+    await t.sync.snapshot(agentPage([], "fresh"));
+    assert.equal(t.pills.get("agent-1"), "new-workspace");
+    stale.resolve(agentPage([["agent-1", "old-workspace"]]));
+    await older;
+    assert.equal(t.pills.get("agent-1"), "new-workspace");
+  });
+
+  it("applies a move seen only in a current page", async () => {
+    const t = setup({ c1: async () => agentPage([["agent-1", "new-workspace"]]) });
+    await t.sync.snapshot(agentPage([["agent-1", "old-workspace"]]));
+    await t.sync.snapshot(agentPage([], "c1"));
+    assert.equal(t.pills.get("agent-1"), "new-workspace");
+    assert.deepEqual(t.log.at(-1), ["move", "agent-1", "new-workspace"]);
+  });
+
+  it("drops the pill when an agent leaves its workspace", async () => {
+    const t = setup();
+    await t.sync.snapshot(agentPage([["agent-1", "w1"]]));
+    await t.sync.snapshot(agentPage([["agent-1", null]]));
+    assert.equal(t.pills.has("agent-1"), false);
+  });
+
+  it("does not move a pill for an unchanged workspace", async () => {
+    const t = setup();
+    await t.sync.snapshot(agentPage([["agent-1", "w1"]]));
+    t.sync.upsert("agent-1", "w1");
+    await t.sync.snapshot(agentPage([["agent-1", "w1"]]));
+    assert.deepEqual(t.log, [["add", "agent-1", "w1"]]);
   });
 });

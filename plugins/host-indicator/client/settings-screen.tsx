@@ -168,7 +168,7 @@ export function HostIndicatorSettingsScreen({ theme, host }: PluginSurfaceProps)
         <SettingsCard>
           <SettingsRow
             label="Badge"
-            hint="Shown under each workspace in the sidebar and as a button in the workspace header."
+            hint="Shown under each workspace in the sidebar, in the workspace header, and above the composer."
           >
             <View style={[styles.preview, { borderColor: previewColor }]}>
               <Icon name={values.icon} size={14} color={previewColor} />
@@ -294,6 +294,13 @@ export function HostIndicatorSettingsScreen({ theme, host }: PluginSurfaceProps)
             value={values.showSidebarBadge}
             disabled={settings.saving}
             onValueChange={(value) => update({ showSidebarBadge: value })}
+          />
+          <SettingsSwitch
+            label="Show above composer"
+            hint="Shows the host badge above each agent's prompt input, beside Tasks and Subagents."
+            value={values.showComposerPill}
+            disabled={settings.saving}
+            onValueChange={(value) => update({ showComposerPill: value })}
           />
         </SettingsCard>
       </SettingsSection>
