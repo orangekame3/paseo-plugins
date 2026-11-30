@@ -12,6 +12,8 @@ Open-source plugins for [Paseo](https://paseo.sh).
 | [`plugins/role-pipeline`](plugins/role-pipeline) | Run a multi-agent implementation, review, and Git Ops pipeline. |
 | [`plugins/worktree-warmup`](plugins/worktree-warmup) | Prepare new worktrees with dependency setup and configured file copies. |
 | [`plugins/host-indicator`](plugins/host-indicator) | Show which Paseo server runs each workspace in both the sidebar and the workspace header. |
+| [`plugins/agent-inbox`](plugins/agent-inbox) | A sidebar inbox for agent approvals, questions, errors, and finished turns that need your attention. |
+| [`plugins/workspace-context`](plugins/workspace-context) | Show the current project, workspace, and Git branch with a per-project color in the workspace header and above every agent composer. |
 
 ## Install
 
@@ -24,6 +26,8 @@ paseo plugin add git:orangekame3/paseo-plugins:plugins/bot-fleet
 paseo plugin add git:orangekame3/paseo-plugins:plugins/role-pipeline
 paseo plugin add git:orangekame3/paseo-plugins:plugins/worktree-warmup
 paseo plugin add git:orangekame3/paseo-plugins:plugins/host-indicator
+paseo plugin add git:orangekame3/paseo-plugins:plugins/agent-inbox
+paseo plugin add git:orangekame3/paseo-plugins:plugins/workspace-context
 ```
 
 ## Local development

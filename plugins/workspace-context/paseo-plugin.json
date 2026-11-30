@@ -1,0 +1,9 @@
+{
+  "id": "workspace-context",
+  "name": "Workspace Context",
+  "description": "Show the current project, workspace, and Git branch in the workspace header and above every agent composer.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.18.0"
+  }
+}

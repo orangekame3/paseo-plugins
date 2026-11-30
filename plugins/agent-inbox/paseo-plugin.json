@@ -1,0 +1,9 @@
+{
+  "id": "agent-inbox",
+  "name": "Agent Inbox",
+  "description": "A sidebar inbox for agent approvals, questions, errors, and finished turns that need your attention.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.17.4"
+  }
+}
