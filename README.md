@@ -15,6 +15,7 @@ Open-source plugins for [Paseo](https://paseo.sh).
 | [`plugins/agent-inbox`](plugins/agent-inbox) | A sidebar inbox for agent approvals, questions, errors, and finished turns that need your attention. |
 | [`plugins/workspace-context`](plugins/workspace-context) | Show the current project, workspace, and Git branch with a per-project color in the workspace header and above every agent composer. |
 | [`plugins/live-markdown`](plugins/live-markdown) | Preview Markdown files with automatic re-rendering on disk changes, manual reload, and a Preview/Source toggle. |
+| [`plugins/branch-sync`](plugins/branch-sync) | Fetch from the remote when a workspace is created so new worktrees start from the latest remote commit, and fast-forward clean local checkouts. |
 
 ## Install
 
@@ -30,6 +31,7 @@ paseo plugin add git:orangekame3/paseo-plugins:plugins/host-indicator
 paseo plugin add git:orangekame3/paseo-plugins:plugins/agent-inbox
 paseo plugin add git:orangekame3/paseo-plugins:plugins/workspace-context
 paseo plugin add git:orangekame3/paseo-plugins:plugins/live-markdown
+paseo plugin add git:orangekame3/paseo-plugins:plugins/branch-sync
 ```
 
 ## Local development

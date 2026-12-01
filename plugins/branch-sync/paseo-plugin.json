@@ -1,0 +1,9 @@
+{
+  "id": "branch-sync",
+  "name": "Branch Sync",
+  "description": "Fetch from the remote when a workspace is created so new worktrees branch off the latest remote commit, and fast-forward local checkouts when it is safe.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.18.1"
+  }
+}
