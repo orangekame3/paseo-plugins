@@ -16,6 +16,7 @@ Open-source plugins for [Paseo](https://paseo.sh).
 | [`plugins/workspace-context`](plugins/workspace-context) | Show the current project, workspace, and Git branch with a per-project color in the workspace header and above every agent composer. |
 | [`plugins/live-markdown`](plugins/live-markdown) | Preview Markdown files with automatic re-rendering on disk changes, manual reload, and a Preview/Source toggle. |
 | [`plugins/branch-sync`](plugins/branch-sync) | Fetch from the remote when a workspace is created so new worktrees start from the latest remote commit, and fast-forward clean local checkouts. |
+| [`plugins/ghq-projects`](plugins/ghq-projects) | Search ghq-managed repositories to register them as Paseo projects or launch worktree and local workspaces in one click. |
 
 ## Install
 
@@ -32,6 +33,7 @@ paseo plugin add git:orangekame3/paseo-plugins:plugins/agent-inbox
 paseo plugin add git:orangekame3/paseo-plugins:plugins/workspace-context
 paseo plugin add git:orangekame3/paseo-plugins:plugins/live-markdown
 paseo plugin add git:orangekame3/paseo-plugins:plugins/branch-sync
+paseo plugin add git:orangekame3/paseo-plugins:plugins/ghq-projects
 ```
 
 ## Local development
