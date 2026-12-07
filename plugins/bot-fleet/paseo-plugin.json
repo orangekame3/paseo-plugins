@@ -1,9 +1,0 @@
-{
-  "id": "bot-fleet",
-  "name": "Bot Fleet",
-  "description": "Attention-first bot roster, workspace status badges, and triage screen for parallel Paseo agents.",
-  "media": [],
-  "requirements": {
-    "paseo": ">=0.17.4"
-  }
-}

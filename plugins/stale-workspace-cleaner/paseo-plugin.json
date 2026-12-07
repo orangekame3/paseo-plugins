@@ -1,0 +1,9 @@
+{
+  "id": "stale-workspace-cleaner",
+  "name": "Stale Workspace Cleaner",
+  "description": "Archive worktree workspaces whose GitHub pull request was merged, and workspaces with no activity for a configurable number of days, without losing uncommitted or unpushed work.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.18.0"
+  }
+}

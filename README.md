@@ -7,8 +7,6 @@ Open-source plugins for [Paseo](https://paseo.sh).
 | Plugin | Description |
 | --- | --- |
 | [`plugins/default-profile`](plugins/default-profile) | Apply a global default Agent Profile across all projects and switch profiles from the composer. |
-| [`plugins/verify-gate`](plugins/verify-gate) | Run verification commands automatically after agent turns and show pass/fail proof cards and workspace badges. |
-| [`plugins/bot-fleet`](plugins/bot-fleet) | Attention-first bot roster, workspace status badges, and triage screen for parallel Paseo agents. |
 | [`plugins/role-pipeline`](plugins/role-pipeline) | Run a multi-agent implementation, review, and Git Ops pipeline. |
 | [`plugins/worktree-warmup`](plugins/worktree-warmup) | Prepare new worktrees with dependency setup and configured file copies. |
 | [`plugins/host-indicator`](plugins/host-indicator) | Show which Paseo server runs each workspace in both the sidebar and the workspace header. |
@@ -17,6 +15,7 @@ Open-source plugins for [Paseo](https://paseo.sh).
 | [`plugins/live-markdown`](plugins/live-markdown) | Preview Markdown files with automatic re-rendering on disk changes, manual reload, and a Preview/Source toggle. |
 | [`plugins/branch-sync`](plugins/branch-sync) | Fetch from the remote when a workspace is created so new worktrees start from the latest remote commit, and fast-forward clean local checkouts. |
 | [`plugins/ghq-projects`](plugins/ghq-projects) | Search ghq-managed repositories to register them as Paseo projects or launch worktree and local workspaces in one click. |
+| [`plugins/stale-workspace-cleaner`](plugins/stale-workspace-cleaner) | Clean up workspaces for merged pull requests and inactive workspaces with configurable safety checks. |
 
 ## Install
 
@@ -24,8 +23,6 @@ Install any plugin straight from this repository:
 
 ```sh
 paseo plugin add git:orangekame3/paseo-plugins:plugins/default-profile
-paseo plugin add git:orangekame3/paseo-plugins:plugins/verify-gate
-paseo plugin add git:orangekame3/paseo-plugins:plugins/bot-fleet
 paseo plugin add git:orangekame3/paseo-plugins:plugins/role-pipeline
 paseo plugin add git:orangekame3/paseo-plugins:plugins/worktree-warmup
 paseo plugin add git:orangekame3/paseo-plugins:plugins/host-indicator
@@ -34,6 +31,7 @@ paseo plugin add git:orangekame3/paseo-plugins:plugins/workspace-context
 paseo plugin add git:orangekame3/paseo-plugins:plugins/live-markdown
 paseo plugin add git:orangekame3/paseo-plugins:plugins/branch-sync
 paseo plugin add git:orangekame3/paseo-plugins:plugins/ghq-projects
+paseo plugin add git:orangekame3/paseo-plugins:plugins/stale-workspace-cleaner
 ```
 
 ## Local development

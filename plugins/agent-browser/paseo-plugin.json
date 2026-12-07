@@ -1,0 +1,9 @@
+{
+  "id": "agent-browser",
+  "name": "Agent Browser",
+  "description": "Give every Paseo agent its own isolated agent-browser session and close it when the agent is archived.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.18.0"
+  }
+}
