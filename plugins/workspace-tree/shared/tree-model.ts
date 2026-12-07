@@ -376,6 +376,93 @@ export function matchesSearch(workspace: SearchableWorkspace, query: string | re
 }
 
 // ---------------------------------------------------------------------------
+// Quick filters and activity
+
+export const QUICK_FILTERS = ["all", "active", "attention", "worktrees"] as const;
+export type QuickFilter = (typeof QUICK_FILTERS)[number];
+
+export const OLDER_AFTER_DAYS = [0, 1, 3, 7] as const;
+export type OlderAfterDays = (typeof OLDER_AFTER_DAYS)[number];
+
+/** Recent-activity window of the Active quick filter. */
+export const ACTIVE_WINDOW_MS = DAY;
+
+export interface ActivityEntry {
+  readonly key: string;
+  readonly indicator: Indicator;
+  readonly pinned: boolean;
+  readonly kind?: WorkspaceKind | null;
+  /** ISO time of the last prompt, else status change, else creation. */
+  readonly activityAt?: string | null;
+}
+
+/** Running, waiting for input, needing attention, or failed. */
+export function isBusyIndicator(indicator: Indicator): boolean {
+  return indicator !== "done";
+}
+
+/** Waiting for input, needing attention, or failed. */
+export function isAttentionIndicator(indicator: Indicator): boolean {
+  return indicator === "needs_input" || indicator === "attention" || indicator === "failed";
+}
+
+/** Milliseconds since the entry's last activity, or null when unknown. Future times read as 0. */
+export function activityAge(entry: ActivityEntry, now: number): number | null {
+  const at = time(entry.activityAt);
+  if (!Number.isFinite(at) || !Number.isFinite(now)) return null;
+  return Math.max(0, now - at);
+}
+
+export interface QuickFilterContext {
+  readonly activeKey?: string | null;
+  readonly now?: number;
+}
+
+export function matchesQuickFilter(entry: ActivityEntry, filter: QuickFilter, context: QuickFilterContext = {}): boolean {
+  switch (filter) {
+    case "all":
+      return true;
+    case "attention":
+      return isAttentionIndicator(entry.indicator);
+    case "worktrees":
+      return entry.kind === "worktree";
+    case "active": {
+      if (isBusyIndicator(entry.indicator) || entry.pinned) return true;
+      if (context.activeKey != null && entry.key === context.activeKey) return true;
+      const age = activityAge(entry, context.now ?? Date.now());
+      return age !== null && age < ACTIVE_WINDOW_MS;
+    }
+    default:
+      return true;
+  }
+}
+
+/** Live count for each quick filter chip over the shown (non-archived) workspaces. */
+export function countQuickFilters(
+  entries: readonly (ActivityEntry & { readonly background: boolean })[],
+  options: QuickFilterContext & { readonly showBackground?: boolean } = {},
+): Record<QuickFilter, number> {
+  const counts: Record<QuickFilter, number> = { all: 0, active: 0, attention: 0, worktrees: 0 };
+  for (const entry of entries) {
+    if (!options.showBackground && entry.background) continue;
+    for (const filter of QUICK_FILTERS) if (matchesQuickFilter(entry, filter, options)) counts[filter] += 1;
+  }
+  return counts;
+}
+
+/**
+ * Idle long enough to fold under Older: known activity older than `days`, not pinned, not open,
+ * and resting (`done`). Unknown activity never counts as older, so nothing hides by accident.
+ */
+export function isOlderIdle(entry: ActivityEntry, days: number, now: number, activeKey: string | null = null): boolean {
+  if (!(days > 0)) return false;
+  if (entry.pinned || isBusyIndicator(entry.indicator)) return false;
+  if (activeKey !== null && entry.key === activeKey) return false;
+  const age = activityAge(entry, now);
+  return age !== null && age > days * DAY;
+}
+
+// ---------------------------------------------------------------------------
 // Collapse keys
 
 export function toggleKey(keys: readonly string[], key: string): string[] {
@@ -436,6 +523,8 @@ export const GROUP_BACKGROUND = "bg";
 const PREFIX_PARENT = "parent:";
 const PREFIX_PROJECT = "project:";
 const PREFIX_INDICATOR = "ind:";
+const PREFIX_KIND = "kind:";
+const PREFIX_ACTIVITY = "at:";
 
 export interface StructureSource {
   readonly ref: { readonly key: string };
@@ -445,6 +534,10 @@ export interface StructureSource {
   readonly indicator: string;
   readonly pinnedAt: string | null;
   readonly background: boolean;
+  readonly kind?: WorkspaceKind;
+  readonly lastPromptAt?: string | null;
+  readonly statusEnteredAt?: string | null;
+  readonly createdAt?: string | null;
 }
 
 export type StructureGroupKey = string | { readonly key: string; readonly title?: string };
@@ -459,6 +552,13 @@ export function structureGroupKeys(workspace: StructureSource): StructureGroupKe
   if (workspace.parentWorkspace) keys.push(PREFIX_PARENT + workspace.parentWorkspace.key);
   if (workspace.pinnedAt !== null) keys.push(GROUP_PINNED);
   if (workspace.background) keys.push(GROUP_BACKGROUND);
+  if (workspace.kind) keys.push(PREFIX_KIND + workspace.kind);
+  const activityAt = effectiveTimestamp({
+    lastPromptAt: workspace.lastPromptAt ?? null,
+    statusEnteredAt: workspace.statusEnteredAt ?? null,
+    createdAt: workspace.createdAt ?? null,
+  });
+  if (activityAt) keys.push(PREFIX_ACTIVITY + activityAt);
   return keys;
 }
 
@@ -475,6 +575,10 @@ export interface StructureEntry {
   readonly indicator: Indicator;
   readonly pinned: boolean;
   readonly background: boolean;
+  /** Absent in entries built by hand; quick filters then treat the kind as unknown. */
+  readonly kind?: WorkspaceKind | null;
+  /** ISO time of the last activity (see `effectiveTimestamp`), or null when unknown. */
+  readonly activityAt?: string | null;
 }
 
 export interface Structure<Ref extends { readonly key: string }> {
@@ -494,6 +598,8 @@ export function decodeStructure<Ref extends { readonly key: string }>(
   const indicatorOf = new Map<string, Indicator>();
   const pinned = new Set<string>();
   const background = new Set<string>();
+  const kindOf = new Map<string, WorkspaceKind>();
+  const activityOf = new Map<string, string>();
   const projectTitles = new Map<string, string>();
   let order: readonly Ref[] = [];
 
@@ -515,6 +621,12 @@ export function decodeStructure<Ref extends { readonly key: string }>(
       const value = group.key.slice(PREFIX_INDICATOR.length);
       const indicator: Indicator = isIndicator(value) ? value : "done";
       for (const item of group.items) indicatorOf.set(item.key, indicator);
+    } else if (group.key.startsWith(PREFIX_KIND)) {
+      const kind = group.key.slice(PREFIX_KIND.length) as WorkspaceKind;
+      for (const item of group.items) kindOf.set(item.key, kind);
+    } else if (group.key.startsWith(PREFIX_ACTIVITY)) {
+      const at = group.key.slice(PREFIX_ACTIVITY.length);
+      for (const item of group.items) activityOf.set(item.key, at);
     }
   }
 
@@ -527,6 +639,8 @@ export function decodeStructure<Ref extends { readonly key: string }>(
       indicator: indicatorOf.get(ref.key) ?? "done",
       pinned: pinned.has(ref.key),
       background: background.has(ref.key),
+      kind: kindOf.get(ref.key) ?? null,
+      activityAt: activityOf.get(ref.key) ?? null,
     };
   });
   return { entries, refs, projectTitles };
@@ -569,9 +683,25 @@ export interface WorkspaceRow {
   readonly crossProject: boolean;
   /** Has a recorded parent that is not shown, so it sits at the root. */
   readonly detached: DetachedReason | null;
+  /** Shown only as context (an ancestor, or the open workspace) for a quick filter it does not match. */
+  readonly contextOnly: boolean;
 }
 
-export type TreeRow = ProjectRow | WorkspaceRow;
+/** Toggle for the idle root trees of one project, listed after its recent ones. */
+export interface OlderRow {
+  readonly kind: "older";
+  readonly id: string;
+  readonly projectKey: string;
+  /** Older root trees. */
+  readonly count: number;
+  /** Workspaces in those trees, roots and descendants. */
+  readonly workspaceCount: number;
+  readonly expanded: boolean;
+  /** The `collapseOlderAfterDays` threshold that produced the bucket. */
+  readonly days: number;
+}
+
+export type TreeRow = ProjectRow | WorkspaceRow | OlderRow;
 
 export interface TreeOptions {
   readonly collapsedProjectKeys?: readonly string[];
@@ -582,6 +712,16 @@ export interface TreeOptions {
   /** Projects to list even without workspaces (empty projects). */
   readonly extraProjects?: readonly { readonly key: string; readonly title: string }[];
   readonly projectTitles?: ReadonlyMap<string, string>;
+  /** Show only matching workspaces, with their ancestors and the open workspace as context. */
+  readonly quickFilter?: QuickFilter;
+  /** A search is active: never fold anything under Older. */
+  readonly searching?: boolean;
+  /** Clock for activity windows; defaults to `Date.now()`. */
+  readonly now?: number;
+  /** Fold root trees idle for longer than this many days under Older; 0 or absent disables it. */
+  readonly collapseOlderAfterDays?: number;
+  /** Projects whose Older bucket is open. Buckets are closed by default. */
+  readonly expandedOlderProjectKeys?: readonly string[];
 }
 
 export interface Tree {
@@ -594,6 +734,10 @@ export interface Tree {
   readonly projectKeys: readonly string[];
   /** Shown workspace count. */
   readonly total: number;
+  /** Recent (non-older) root keys per shown project, in sort order. */
+  readonly roots: ReadonlyMap<string, readonly string[]>;
+  /** Older root keys per project that has any; their trees fold under the Older row. */
+  readonly olderRoots: ReadonlyMap<string, readonly string[]>;
 }
 
 interface Node {
@@ -607,8 +751,32 @@ export function buildTree(entries: readonly StructureEntry[], options: TreeOptio
   const collapsedProjects = new Set(options.collapsedProjectKeys ?? []);
   const collapsedWorkspaces = new Set(options.collapsedWorkspaceKeys ?? []);
   const activeKey = options.activeKey ?? null;
+  const now = options.now ?? Date.now();
+  const filter: QuickFilter = options.quickFilter ?? "all";
+  const filtering = filter !== "all";
   const allKeys = new Set(entries.map((entry) => entry.key));
-  const shown = entries.filter((entry) => options.showBackground || !entry.background);
+  const unfiltered = entries.filter((entry) => options.showBackground || !entry.background);
+
+  // Quick filter: keep matches, every ancestor of a match, and the open workspace as context.
+  const matched = new Set<string>();
+  for (const entry of unfiltered) {
+    if (matchesQuickFilter(entry, filter, { activeKey, now })) matched.add(entry.key);
+  }
+  let shown = unfiltered;
+  if (filtering) {
+    const byKey = new Map(unfiltered.map((entry) => [entry.key, entry]));
+    const keep = new Set<string>();
+    const seeds = [...matched];
+    if (activeKey !== null && byKey.has(activeKey)) seeds.push(activeKey);
+    for (const seed of seeds) {
+      let current = byKey.get(seed);
+      while (current && !keep.has(current.key)) {
+        keep.add(current.key);
+        current = current.parentKey !== null ? byKey.get(current.parentKey) : undefined;
+      }
+    }
+    shown = unfiltered.filter((entry) => keep.has(entry.key));
+  }
 
   const nodes = new Map<string, Node>();
   for (const entry of shown) nodes.set(entry.key, { entry, children: [], detached: null, descendants: [] });
@@ -673,7 +841,7 @@ export function buildTree(entries: readonly StructureEntry[], options: TreeOptio
     if (list) list.push(root);
     else projectRoots.set(root.entry.projectKey, [root]);
   }
-  for (const extra of options.extraProjects ?? []) {
+  for (const extra of filtering ? [] : (options.extraProjects ?? [])) {
     if (!projectRoots.has(extra.key)) projectRoots.set(extra.key, []);
   }
   const projectTitle = (key: string) =>
@@ -691,8 +859,9 @@ export function buildTree(entries: readonly StructureEntry[], options: TreeOptio
   const parentKeys: string[] = [];
   for (const node of nodes.values()) if (node.children.length > 0) parentKeys.push(node.entry.key);
 
+  // A quick filter opens every kept parent so its matches are visible.
   const emit = (node: Node, depth: number, parentProject: string | null, ancestors: Set<string>) => {
-    const collapsed = node.children.length > 0 && collapsedWorkspaces.has(node.entry.key);
+    const collapsed = !filtering && node.children.length > 0 && collapsedWorkspaces.has(node.entry.key);
     rows.push({
       kind: "workspace",
       id: `w:${node.entry.key}`,
@@ -707,6 +876,7 @@ export function buildTree(entries: readonly StructureEntry[], options: TreeOptio
       containsActive: collapsed && activeKey !== null && node.descendants.some((entry) => entry.key === activeKey),
       crossProject: parentProject !== null && parentProject !== node.entry.projectKey,
       detached: node.detached,
+      contextOnly: filtering && !matched.has(node.entry.key),
     });
     if (collapsed) return;
     for (const child of node.children) {
@@ -717,10 +887,24 @@ export function buildTree(entries: readonly StructureEntry[], options: TreeOptio
     }
   };
 
+  const olderDays = options.collapseOlderAfterDays ?? 0;
+  const folding = olderDays > 0 && !filtering && !options.searching;
+  const expandedOlder = new Set(options.expandedOlderProjectKeys ?? []);
+  const isOlderTree = (root: Node) =>
+    [root.entry, ...root.descendants].every((entry) => isOlderIdle(entry, olderDays, now, activeKey));
+  const recentRoots = new Map<string, string[]>();
+  const olderRoots = new Map<string, string[]>();
+
   for (const projectKey of projectOrder) {
     const projectNodes = projectRoots.get(projectKey)!;
+    const recent = folding ? projectNodes.filter((root) => !isOlderTree(root)) : projectNodes;
+    const recentSet = new Set(recent);
+    const older = folding ? projectNodes.filter((root) => !recentSet.has(root)) : [];
+    recentRoots.set(projectKey, recent.map((root) => root.entry.key));
+    if (older.length > 0) olderRoots.set(projectKey, older.map((root) => root.entry.key));
     const members = projectNodes.flatMap((root) => [root.entry, ...root.descendants]);
-    const collapsed = collapsedProjects.has(projectKey);
+    // A quick filter opens collapsed projects too, so every match is visible (state is kept for All).
+    const collapsed = !filtering && collapsedProjects.has(projectKey);
     rows.push({
       kind: "project",
       id: `p:${projectKey}`,
@@ -733,15 +917,29 @@ export function buildTree(entries: readonly StructureEntry[], options: TreeOptio
       rollup: rollupIndicators(members.map((entry) => entry.indicator)),
     });
     if (collapsed) continue;
-    for (const root of projectNodes) emit(root, 0, null, new Set([root.entry.key]));
+    for (const root of recent) emit(root, 0, null, new Set([root.entry.key]));
+    if (older.length === 0) continue;
+    const expanded = expandedOlder.has(projectKey);
+    rows.push({
+      kind: "older",
+      id: `o:${projectKey}`,
+      projectKey,
+      count: older.length,
+      workspaceCount: older.reduce((sum, root) => sum + 1 + root.descendants.length, 0),
+      expanded,
+      days: olderDays,
+    });
+    if (expanded) for (const root of older) emit(root, 0, null, new Set([root.entry.key]));
   }
 
   return {
     rows,
-    pinned: shown.filter((entry) => entry.pinned).map((entry) => entry.key),
+    pinned: shown.filter((entry) => entry.pinned && matched.has(entry.key)).map((entry) => entry.key),
     parentKeys,
     projectKeys: projectOrder,
     total: shown.length,
+    roots: recentRoots,
+    olderRoots,
   };
 }
 

@@ -405,7 +405,8 @@ export const WorkspaceRowView = memo(function WorkspaceRowView({
           paddingVertical: nested ? metrics.childPaddingVertical : metrics.rootPaddingVertical,
           paddingHorizontal: metrics.rowPaddingHorizontal,
           borderRadius: 8,
-          opacity: archiving ? 0.65 : 1,
+          // Context rows (ancestors kept for a quick filter) recede; the open row never does.
+          opacity: archiving ? 0.65 : row?.contextOnly && !active ? 0.55 : 1,
           backgroundColor: active || pressed ? theme.colors.surface2 : hovered ? theme.colors.surface1 : "transparent",
         })}
       >

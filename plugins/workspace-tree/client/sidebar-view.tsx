@@ -14,6 +14,7 @@ import { Text, View } from "react-native";
 import {
   buildTree,
   compareWorkspaces,
+  countQuickFilters,
   hostIdOfKey,
   matchesSearch,
   normalizeSearch,
@@ -21,10 +22,13 @@ import {
   shouldShowHost,
   toggleKey,
   withKeys,
+  type QuickFilter,
   type StructureEntry,
 } from "../shared/tree-model";
 import { EmptyText, IconButton } from "./parts";
+import { OlderToggle } from "./older-row";
 import { ProjectHeader } from "./project-header";
+import { QuickFilterBar } from "./quick-filters";
 import { useTreeStructure } from "./structure";
 import { rowMetrics } from "./theme";
 import { useTreeSettings } from "./use-tree-settings";
@@ -38,16 +42,18 @@ const PROJECT_QUERY = {
 };
 
 const TICK_MS = 60_000;
+/** Activity windows (Active, Older) are hours or days wide; a coarse clock keeps the tree still. */
+const MODEL_TICK_MS = 5 * 60_000;
 
-/** One minute ticker for every relative time in the view. */
-function useNow(enabled: boolean): number {
+/** Ticker for relative times (every minute) and activity windows (coarser). */
+function useNow(enabled: boolean, interval: number = TICK_MS): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!enabled) return;
     setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), TICK_MS);
+    const timer = setInterval(() => setNow(Date.now()), interval);
     return () => clearInterval(timer);
-  }, [enabled]);
+  }, [enabled, interval]);
   return now;
 }
 
@@ -77,6 +83,8 @@ export function WorkspaceTreeView({ theme, layout, active, navigation }: PluginS
     [values.showEmptyProjects, projectGroups],
   );
 
+  const quickFilter = values.quickFilter;
+  const modelNow = useNow(true, MODEL_TICK_MS);
   const tree = useMemo(
     () =>
       buildTree(structure.entries, {
@@ -87,8 +95,26 @@ export function WorkspaceTreeView({ theme, layout, active, navigation }: PluginS
         sortOrder: values.sortOrder,
         projectTitles: structure.projectTitles,
         extraProjects,
+        quickFilter,
+        searching,
+        now: modelNow,
+        collapseOlderAfterDays: values.collapseOlderAfterDays,
+        expandedOlderProjectKeys: values.expandedOlderProjectKeys,
       }),
-    [structure, values, activeKey, extraProjects],
+    [structure, values, activeKey, extraProjects, quickFilter, searching, modelNow],
+  );
+  const filterCounts = useMemo(
+    () =>
+      countQuickFilters(structure.entries, {
+        activeKey,
+        now: modelNow,
+        showBackground: values.showBackgroundWorkspaces,
+      }),
+    [structure, activeKey, modelNow, values.showBackgroundWorkspaces],
+  );
+  const setQuickFilter = useCallback(
+    (filter: QuickFilter) => update((current) => ({ ...current, quickFilter: filter })),
+    [update],
   );
 
   const entryByKey = useMemo(() => {
@@ -174,9 +200,30 @@ export function WorkspaceTreeView({ theme, layout, active, navigation }: PluginS
       })),
     [update, liveProjectKeys, onlineHostIds],
   );
+  const toggleOlder = useCallback(
+    (key: string) =>
+      update((current) => ({
+        ...current,
+        expandedOlderProjectKeys: toggleKey(
+          pruneKeys(current.expandedOlderProjectKeys, liveProjectKeys, onlineHostIds),
+          key,
+        ),
+      })),
+    [update, liveProjectKeys, onlineHostIds],
+  );
+  const olderProjectKeys = useMemo(() => Array.from(tree.olderRoots.keys()), [tree.olderRoots]);
   const expandAll = useCallback(
-    () => update((current) => ({ ...current, collapsedProjectKeys: [], collapsedWorkspaceKeys: [] })),
-    [update],
+    () =>
+      update((current) => ({
+        ...current,
+        collapsedProjectKeys: [],
+        collapsedWorkspaceKeys: [],
+        expandedOlderProjectKeys: withKeys(
+          pruneKeys(current.expandedOlderProjectKeys, liveProjectKeys, onlineHostIds),
+          olderProjectKeys,
+        ),
+      })),
+    [update, liveProjectKeys, onlineHostIds, olderProjectKeys],
   );
   const collapseAll = useCallback(
     () =>
@@ -186,6 +233,7 @@ export function WorkspaceTreeView({ theme, layout, active, navigation }: PluginS
           pruneKeys(current.collapsedWorkspaceKeys, liveWorkspaceKeys, onlineHostIds),
           tree.parentKeys,
         ),
+        expandedOlderProjectKeys: [],
       })),
     [update, liveWorkspaceKeys, onlineHostIds, tree.parentKeys],
   );
@@ -239,7 +287,13 @@ export function WorkspaceTreeView({ theme, layout, active, navigation }: PluginS
     }
 
     if (tree.rows.length === 0) {
-      return <EmptyText theme={theme} metrics={metrics} text="No workspaces yet" />;
+      return (
+        <EmptyText
+          theme={theme}
+          metrics={metrics}
+          text={quickFilter === "all" ? "No workspaces yet" : "No workspaces match this filter"}
+        />
+      );
     }
 
     return (
@@ -280,6 +334,9 @@ export function WorkspaceTreeView({ theme, layout, active, navigation }: PluginS
                 onOpenProject={openProject}
               />
             );
+          }
+          if (row.kind === "older") {
+            return <OlderToggle key={row.id} theme={theme} metrics={metrics} row={row} onToggle={toggleOlder} />;
           }
           const ref = structure.refs.get(row.workspaceKey);
           if (!ref) return null;
@@ -348,6 +405,18 @@ export function WorkspaceTreeView({ theme, layout, active, navigation }: PluginS
         <IconButton theme={theme} metrics={metrics} icon="ChevronsUpDown" label="Expand all" onPress={expandAll} />
         <IconButton theme={theme} metrics={metrics} icon="ChevronsDownUp" label="Collapse all" onPress={collapseAll} />
       </View>
+      {searching ? null : (
+        <View style={{ paddingTop: 6, borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
+          <QuickFilterBar
+            theme={theme}
+            metrics={metrics}
+            compact={layout.compact}
+            value={quickFilter}
+            counts={filterCounts}
+            onChange={setQuickFilter}
+          />
+        </View>
+      )}
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 12 }}>
         {renderBody()}
       </ScrollView>

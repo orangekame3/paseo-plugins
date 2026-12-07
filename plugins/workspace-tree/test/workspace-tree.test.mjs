@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 const model = await import("../shared/tree-model.ts");
-const { workspaceTreeSettings, DEFAULT_SETTINGS, SORT_ORDERS, HOST_MODES, ROLE_MODES } = await import(
+const {
+  workspaceTreeSettings,
+  DEFAULT_SETTINGS,
+  SORT_ORDERS,
+  HOST_MODES,
+  ROLE_MODES,
+  QUICK_FILTER_VALUES,
+  OLDER_AFTER_DAYS_VALUES,
+} = await import(
   "../shared/settings.ts"
 );
 const { composeUpdaters, createSettingsQueue, MAX_SAVE_ATTEMPTS } = await import("../shared/settings-queue.ts");
@@ -76,6 +84,9 @@ describe("settings", () => {
       showAgentRoles: "active",
       collapsedProjectKeys: [],
       collapsedWorkspaceKeys: [],
+      quickFilter: "all",
+      collapseOlderAfterDays: 3,
+      expandedOlderProjectKeys: [],
     });
     assert.deepEqual([...SORT_ORDERS], ["recent", "created", "name"]);
   });
@@ -98,6 +109,21 @@ describe("settings", () => {
     assert.equal(workspaceTreeSettings.schema.parse({}).showAgentRoles, "active");
     assert.equal(workspaceTreeSettings.schema.parse({ showAgentRoles: "all" }).showAgentRoles, "all");
     assert.equal(workspaceTreeSettings.schema.safeParse({ showAgentRoles: "some" }).success, false);
+  });
+
+  it("validates the quick filter and older threshold, defaulting older documents", () => {
+    const parsed = workspaceTreeSettings.schema.parse({ sortOrder: "name" });
+    assert.equal(parsed.quickFilter, "all");
+    assert.equal(parsed.collapseOlderAfterDays, 3);
+    assert.deepEqual(parsed.expandedOlderProjectKeys, []);
+    assert.deepEqual([...QUICK_FILTER_VALUES], [...model.QUICK_FILTERS]);
+    assert.deepEqual([...OLDER_AFTER_DAYS_VALUES], [...model.OLDER_AFTER_DAYS]);
+    for (const days of [0, 1, 3, 7]) {
+      assert.equal(workspaceTreeSettings.schema.parse({ collapseOlderAfterDays: days }).collapseOlderAfterDays, days);
+    }
+    assert.equal(workspaceTreeSettings.schema.safeParse({ collapseOlderAfterDays: 2 }).success, false);
+    assert.equal(workspaceTreeSettings.schema.safeParse({ quickFilter: "pinned" }).success, false);
+    assert.equal(workspaceTreeSettings.schema.parse({ quickFilter: "worktrees" }).quickFilter, "worktrees");
   });
 
   it("rejects an unknown sort order", () => {
@@ -643,6 +669,31 @@ describe("structure encoding", () => {
     assert.equal(structure.refs.get("child").key, "child");
   });
 
+  it("carries the workspace kind and activity time", () => {
+    const list = [
+      snapshot("wt", { kind: "worktree", lastPromptAt: "2026-02-01T00:00:00Z", createdAt: "2026-01-01T00:00:00Z" }),
+      snapshot("dir", { kind: "directory", statusEnteredAt: "2026-01-05T00:00:00Z" }),
+      snapshot("bare"),
+    ];
+    const groups = new Map();
+    for (const item of list) {
+      for (const value of structureGroupKeys(item)) {
+        const descriptor = typeof value === "string" ? { key: value } : value;
+        if (!groups.has(descriptor.key)) groups.set(descriptor.key, { key: descriptor.key, title: descriptor.title ?? null, items: [] });
+        groups.get(descriptor.key).items.push(item.ref);
+      }
+    }
+    const structure = decodeStructure([...groups.values()]);
+    assert.deepEqual(
+      structure.entries.map((entry) => [entry.key, entry.kind, entry.activityAt]),
+      [
+        ["wt", "worktree", "2026-02-01T00:00:00Z"],
+        ["dir", "directory", "2026-01-05T00:00:00Z"],
+        ["bare", null, null],
+      ],
+    );
+  });
+
   it("keeps keys that contain the prefix separator", () => {
     const structure = decodeStructure([
       { key: "all", title: null, items: [{ key: "h:1" }, { key: "h:2" }] },
@@ -852,5 +903,250 @@ describe("formatHierarchyBadge", () => {
     const badge = formatHierarchyBadge({ parentTitle: "Parent", childCount: 3, rollup: none });
     assert.equal(badge.label, "↳ Parent · 3 sub");
     assert.equal(badge.icon, "CornerDownRight");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Quick filters and older folding
+
+const NOW = Date.parse("2026-12-07T12:00:00Z");
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+const ago = (ms) => new Date(NOW - ms).toISOString();
+/** Entry with an activity time `ms` before NOW. */
+const at = (key, ms, parentKey = null, projectKey = "p1", extra = {}) =>
+  e(key, parentKey, projectKey, { activityAt: ago(ms), ...extra });
+
+describe("quick filters", () => {
+  const { countQuickFilters, matchesQuickFilter, QUICK_FILTERS, isOlderIdle, ACTIVE_WINDOW_MS } = model;
+  const entries = [
+    at("recent", 2 * HOUR_MS),
+    at("stale", 5 * DAY_MS),
+    at("running", 9 * DAY_MS, null, "p1", { indicator: "running" }),
+    at("input", 9 * DAY_MS, null, "p1", { indicator: "needs_input" }),
+    at("attn", 9 * DAY_MS, null, "p1", { indicator: "attention" }),
+    at("failed", 9 * DAY_MS, null, "p1", { indicator: "failed" }),
+    at("pinned", 9 * DAY_MS, null, "p1", { pinned: true }),
+    at("open", 9 * DAY_MS),
+    at("wt", 9 * DAY_MS, null, "p2", { kind: "worktree" }),
+    at("wt-new", HOUR_MS, null, "p2", { kind: "worktree" }),
+    at("helper", HOUR_MS, null, "p1", { background: true, kind: "worktree", indicator: "failed" }),
+    e("unknown"),
+  ];
+
+  it("lists the four chips in order", () => {
+    assert.deepEqual([...QUICK_FILTERS], ["all", "active", "attention", "worktrees"]);
+    assert.equal(ACTIVE_WINDOW_MS, DAY_MS);
+  });
+
+  it("counts each chip over shown workspaces", () => {
+    assert.deepEqual(countQuickFilters(entries, { activeKey: "open", now: NOW }), {
+      all: 11,
+      active: 8, // recent, running, input, attn, failed, pinned, open, wt-new
+      attention: 3, // input, attn, failed
+      worktrees: 2,
+    });
+    const withBackground = countQuickFilters(entries, { activeKey: "open", now: NOW, showBackground: true });
+    assert.deepEqual(withBackground, { all: 12, active: 9, attention: 4, worktrees: 3 });
+  });
+
+  it("matches the Active window, the open workspace, and pins", () => {
+    const ctx = { activeKey: "open", now: NOW };
+    assert.equal(matchesQuickFilter(at("x", DAY_MS - 1), "active", ctx), true);
+    assert.equal(matchesQuickFilter(at("x", DAY_MS + 1), "active", ctx), false);
+    assert.equal(matchesQuickFilter(at("open", 30 * DAY_MS), "active", ctx), true);
+    assert.equal(matchesQuickFilter(e("x"), "active", ctx), false, "unknown activity is not recent");
+    assert.equal(matchesQuickFilter(at("x", -HOUR_MS), "active", ctx), true, "future times read as now");
+    assert.equal(matchesQuickFilter(e("x", null, "p1", { indicator: "running" }), "attention", ctx), false);
+    assert.equal(matchesQuickFilter(e("x", null, "p1", { kind: "local_checkout" }), "worktrees", ctx), false);
+    assert.equal(matchesQuickFilter(e("x"), "all", ctx), true);
+  });
+
+  it("classifies older idle workspaces", () => {
+    assert.equal(isOlderIdle(at("x", 4 * DAY_MS), 3, NOW), true);
+    assert.equal(isOlderIdle(at("x", 2 * DAY_MS), 3, NOW), false);
+    assert.equal(isOlderIdle(at("x", 4 * DAY_MS), 0, NOW), false, "0 disables");
+    assert.equal(isOlderIdle(at("x", 4 * DAY_MS, null, "p1", { pinned: true }), 3, NOW), false);
+    assert.equal(isOlderIdle(at("x", 4 * DAY_MS, null, "p1", { indicator: "running" }), 3, NOW), false);
+    assert.equal(isOlderIdle(at("x", 4 * DAY_MS), 3, NOW, "x"), false, "open workspace");
+    assert.equal(isOlderIdle(e("x"), 3, NOW), false, "unknown activity stays visible");
+  });
+
+  it("keeps matches with ancestor context and opens their parents", () => {
+    const tree = buildTree(
+      [
+        at("root", 9 * DAY_MS),
+        at("child", 9 * DAY_MS, "root"),
+        at("grand", HOUR_MS, "child", "p1", { indicator: "needs_input" }),
+        at("sibling", 9 * DAY_MS, "root"),
+        at("other", 9 * DAY_MS),
+        at("p2root", 9 * DAY_MS, null, "p2"),
+      ],
+      { quickFilter: "attention", now: NOW, collapsedWorkspaceKeys: ["root", "child"], collapseOlderAfterDays: 3 },
+    );
+    assert.deepEqual(outline(tree), ["#p1", "root", "  child", "    grand"]);
+    const rows = workspaceRows(tree);
+    assert.deepEqual(
+      rows.map((row) => [row.workspaceKey, row.contextOnly, row.collapsed]),
+      [
+        ["root", true, false],
+        ["child", true, false],
+        ["grand", false, false],
+      ],
+    );
+    assert.equal(tree.olderRoots.size, 0, "filters never fold");
+  });
+
+  it("keeps the open workspace as context under any filter", () => {
+    const tree = buildTree([at("open", 9 * DAY_MS), at("wt", 9 * DAY_MS, null, "p1", { kind: "worktree" })], {
+      quickFilter: "worktrees",
+      activeKey: "open",
+      now: NOW,
+    });
+    assert.deepEqual(
+      workspaceRows(tree).map((row) => [row.workspaceKey, row.contextOnly]),
+      [
+        ["open", true],
+        ["wt", false],
+      ],
+    );
+  });
+
+  it("filters the pinned section and drops empty projects", () => {
+    const entries = [
+      at("pin-wt", 9 * DAY_MS, null, "p1", { pinned: true, kind: "worktree" }),
+      at("pin-dir", 9 * DAY_MS, null, "p1", { pinned: true, kind: "directory" }),
+    ];
+    const extraProjects = [{ key: "empty", title: "Empty" }];
+    const filtered = buildTree(entries, { quickFilter: "worktrees", now: NOW, extraProjects });
+    assert.deepEqual(filtered.pinned, ["pin-wt"]);
+    assert.deepEqual(filtered.projectKeys, ["p1"]);
+    const all = buildTree(entries, { now: NOW, extraProjects });
+    assert.deepEqual(all.pinned, ["pin-wt", "pin-dir"]);
+    assert.deepEqual(all.projectKeys, ["p1", "empty"]);
+  });
+
+  it("opens collapsed projects so matches are visible", () => {
+    const entries = [
+      at("calm", 9 * DAY_MS),
+      at("waiting", HOUR_MS, null, "p1", { indicator: "needs_input" }),
+      at("other", HOUR_MS, null, "p2", { indicator: "failed" }),
+    ];
+    const options = { now: NOW, collapsedProjectKeys: ["p1", "p2"] };
+    const filtered = buildTree(entries, { ...options, quickFilter: "attention" });
+    assert.deepEqual(outline(filtered), ["#p1", "waiting", "#p2", "other"]);
+    assert.ok(filtered.rows.filter((row) => row.kind === "project").every((row) => !row.collapsed && !row.containsActive));
+    const all = buildTree(entries, { ...options, quickFilter: "all" });
+    assert.deepEqual(outline(all), ["#p1", "#p2"], "collapse state returns with All");
+  });
+
+  it("returns no rows when nothing matches", () => {
+    const tree = buildTree([at("a", 9 * DAY_MS)], { quickFilter: "attention", now: NOW });
+    assert.deepEqual(tree.rows, []);
+  });
+
+  it("matches the full tree for the all filter", () => {
+    const entries = [at("a", 9 * DAY_MS), at("a1", HOUR_MS, "a"), at("b", HOUR_MS, null, "p2")];
+    assert.deepEqual(outline(buildTree(entries, { quickFilter: "all", now: NOW })), outline(buildTree(entries)));
+    assert.ok(workspaceRows(buildTree(entries)).every((row) => row.contextOnly === false));
+  });
+});
+
+describe("older folding", () => {
+  const older = (tree) => tree.rows.filter((row) => row.kind === "older");
+  const base = { now: NOW, collapseOlderAfterDays: 3 };
+
+  it("moves idle root trees under a closed Older row after the recent ones", () => {
+    const tree = buildTree(
+      [
+        at("old-a", 5 * DAY_MS),
+        at("recent", HOUR_MS),
+        at("old-b", 10 * DAY_MS),
+        at("old-b1", 4 * DAY_MS, "old-b"),
+      ],
+      base,
+    );
+    assert.deepEqual(
+      tree.rows.map((row) => (row.kind === "older" ? `older:${row.count}/${row.workspaceCount}:${row.expanded}` : row.kind === "project" ? `#${row.projectKey}` : row.workspaceKey)),
+      ["#p1", "recent", "older:2/3:false"],
+    );
+    assert.deepEqual(tree.roots.get("p1"), ["recent"]);
+    assert.deepEqual(tree.olderRoots.get("p1"), ["old-a", "old-b"]);
+    assert.equal(older(tree)[0].days, 3);
+    const project = tree.rows[0];
+    assert.equal(project.totalCount, 4, "the header still counts folded workspaces");
+  });
+
+  it("expands per project", () => {
+    const entries = [at("old", 5 * DAY_MS), at("old1", 5 * DAY_MS, "old"), at("p2old", 5 * DAY_MS, null, "p2")];
+    const tree = buildTree(entries, { ...base, expandedOlderProjectKeys: ["p1"] });
+    assert.deepEqual(
+      tree.rows.map((row) => (row.kind === "older" ? `older:${row.expanded}` : row.kind === "project" ? `#${row.projectKey}` : `${"  ".repeat(row.depth)}${row.workspaceKey}`)),
+      ["#p1", "older:true", "old", "  old1", "#p2", "older:false"],
+    );
+  });
+
+  it("keeps a project header when every root tree is older", () => {
+    const tree = buildTree([at("old", 5 * DAY_MS, null, "solo")], base);
+    assert.deepEqual(tree.projectKeys, ["solo"]);
+    assert.deepEqual(
+      tree.rows.map((row) => row.kind),
+      ["project", "older"],
+    );
+    assert.deepEqual(tree.roots.get("solo"), []);
+  });
+
+  it("keeps pinned, open, urgent, and recent-child trees visible", () => {
+    const tree = buildTree(
+      [
+        at("pinned", 9 * DAY_MS, null, "p1", { pinned: true }),
+        at("open", 9 * DAY_MS),
+        at("busy", 9 * DAY_MS, null, "p1", { indicator: "running" }),
+        at("parent", 9 * DAY_MS),
+        at("active-child", HOUR_MS, "parent"),
+        at("failing", 9 * DAY_MS),
+        at("failing-child", 9 * DAY_MS, "failing", "p1", { indicator: "failed" }),
+        at("idle", 9 * DAY_MS),
+        at("idle-child", 9 * DAY_MS, "idle"),
+      ],
+      { ...base, activeKey: "open" },
+    );
+    assert.deepEqual(tree.roots.get("p1"), ["pinned", "open", "busy", "parent", "failing"]);
+    assert.deepEqual(tree.olderRoots.get("p1"), ["idle"]);
+  });
+
+  it("treats unknown activity as recent", () => {
+    const tree = buildTree([e("mystery"), at("old", 9 * DAY_MS)], base);
+    assert.deepEqual(tree.roots.get("p1"), ["mystery"]);
+    assert.deepEqual(tree.olderRoots.get("p1"), ["old"]);
+  });
+
+  it("is disabled by 0, by default, by a search, and by quick filters", () => {
+    const entries = [at("old", 9 * DAY_MS), at("recent", HOUR_MS)];
+    for (const options of [
+      { ...base, collapseOlderAfterDays: 0 },
+      { now: NOW },
+      { ...base, searching: true },
+      { ...base, quickFilter: "active" },
+    ]) {
+      const tree = buildTree(entries, options);
+      assert.equal(older(tree).length, 0, JSON.stringify(options));
+      assert.equal(tree.olderRoots.size, 0);
+    }
+    const searched = buildTree(entries, { ...base, searching: true });
+    assert.deepEqual(outline(searched), ["#p1", "old", "recent"], "older workspaces stay searchable");
+  });
+
+  it("respects the threshold", () => {
+    const entries = [at("two-days", 2 * DAY_MS), at("five-days", 5 * DAY_MS)];
+    assert.deepEqual(buildTree(entries, { ...base, collapseOlderAfterDays: 1 }).olderRoots.get("p1"), ["two-days", "five-days"]);
+    assert.deepEqual(buildTree(entries, { ...base, collapseOlderAfterDays: 3 }).olderRoots.get("p1"), ["five-days"]);
+    assert.equal(buildTree(entries, { ...base, collapseOlderAfterDays: 7 }).olderRoots.size, 0);
+  });
+
+  it("hides the Older row inside a collapsed project", () => {
+    const tree = buildTree([at("old", 9 * DAY_MS)], { ...base, collapsedProjectKeys: ["p1"] });
+    assert.deepEqual(tree.rows.map((row) => row.kind), ["project"]);
+    assert.deepEqual(tree.olderRoots.get("p1"), ["old"], "Expand all can still open it");
   });
 });
