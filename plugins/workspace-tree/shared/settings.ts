@@ -11,6 +11,10 @@ export const ROLE_MODES = ["active", "all", "never"] as const;
 export type RoleMode = (typeof ROLE_MODES)[number];
 export type HostMode = (typeof HOST_MODES)[number];
 
+// Mirrors of QUICK_FILTERS and OLDER_AFTER_DAYS in tree-model.ts (no relative imports here).
+export const QUICK_FILTER_VALUES = ["all", "active", "attention", "worktrees"] as const;
+export const OLDER_AFTER_DAYS_VALUES = [0, 1, 3, 7] as const;
+
 /** Device-scoped: tree layout and collapse state are personal to each client. */
 export const workspaceTreeSettings = defineSettings({
   id: "workspace-tree",
@@ -33,6 +37,14 @@ export const workspaceTreeSettings = defineSettings({
     showAgentRoles: z.enum(ROLE_MODES).default("active"),
     collapsedProjectKeys: z.array(z.string()).default([]),
     collapsedWorkspaceKeys: z.array(z.string()).default([]),
+    // Sidebar focus. "all" keeps the full tree.
+    quickFilter: z.enum(QUICK_FILTER_VALUES).default("all"),
+    // Fold root trees idle for longer than this many days under "Older (N)"; 0 disables it.
+    collapseOlderAfterDays: z
+      .union([z.literal(0), z.literal(1), z.literal(3), z.literal(7)])
+      .default(3),
+    // Projects whose Older bucket is open; buckets are closed by default.
+    expandedOlderProjectKeys: z.array(z.string()).default([]),
   }),
 });
 

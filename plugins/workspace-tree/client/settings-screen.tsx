@@ -2,6 +2,8 @@ import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Icon, SettingsAction, SettingsCard, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
 import type { HostMode, RoleMode, SortOrder, WorkspaceTreeSettingsValues } from "../shared/settings";
+
+type OlderDays = WorkspaceTreeSettingsValues["collapseOlderAfterDays"];
 import { useTreeSettings } from "./use-tree-settings";
 
 const SORT_OPTIONS: readonly { label: string; value: SortOrder }[] = [
@@ -16,6 +18,14 @@ const HOST_OPTIONS: readonly { label: string; value: HostMode }[] = [
   { label: "Never", value: "never" },
 ];
 
+// SettingsSelect values are strings; map back to the numeric setting.
+const OLDER_OPTIONS: readonly { label: string; value: `${OlderDays}` }[] = [
+  { label: "Never", value: "0" },
+  { label: "After 1 day", value: "1" },
+  { label: "After 3 days", value: "3" },
+  { label: "After 7 days", value: "7" },
+];
+
 const ROLE_OPTIONS: readonly { label: string; value: RoleMode }[] = [
   { label: "Working or waiting agents", value: "active" },
   { label: "All open agents", value: "all" },
@@ -27,6 +37,7 @@ export function WorkspaceTreeSettingsScreen({ theme }: PluginSurfaceProps) {
   const set = <Key extends keyof WorkspaceTreeSettingsValues>(key: Key, value: WorkspaceTreeSettingsValues[Key]) =>
     update((current) => ({ ...current, [key]: value }));
   const collapsedCount = values.collapsedProjectKeys.length + values.collapsedWorkspaceKeys.length;
+  const expandedOlderCount = values.expandedOlderProjectKeys.length;
 
   return (
     <View style={{ gap: 16 }}>
@@ -56,6 +67,14 @@ export function WorkspaceTreeSettingsScreen({ theme }: PluginSurfaceProps) {
             value={values.sortOrder}
             options={SORT_OPTIONS}
             onValueChange={(value) => set("sortOrder", value)}
+            disabled={!ready}
+          />
+          <SettingsSelect
+            label="Fold older workspaces"
+            hint="Root trees with no activity for this long, and none pinned, open, running, or waiting, move under an Older row in each project. Search still finds them."
+            value={String(values.collapseOlderAfterDays) as `${OlderDays}`}
+            options={OLDER_OPTIONS}
+            onValueChange={(value) => set("collapseOlderAfterDays", Number(value) as OlderDays)}
             disabled={!ready}
           />
           <SettingsSwitch
@@ -166,6 +185,17 @@ export function WorkspaceTreeSettingsScreen({ theme }: PluginSurfaceProps) {
               update((current) => ({ ...current, collapsedProjectKeys: [], collapsedWorkspaceKeys: [] }))
             }
             disabled={!ready || collapsedCount === 0}
+          />
+          <SettingsAction
+            label={
+              expandedOlderCount > 0
+                ? `${expandedOlderCount} open Older section${expandedOlderCount === 1 ? "" : "s"}`
+                : "All Older sections folded"
+            }
+            hint="Older sections start folded in each project."
+            actionLabel="Fold all"
+            onPress={() => update((current) => ({ ...current, expandedOlderProjectKeys: [] }))}
+            disabled={!ready || expandedOlderCount === 0}
           />
         </SettingsCard>
       </SettingsSection>

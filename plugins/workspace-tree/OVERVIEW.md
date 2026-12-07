@@ -28,8 +28,16 @@ The plugin runs only in the Paseo app. It has no daemon code.
 - Rows can also show the status label, the branch with a workspace kind icon (worktree, checkout, or directory), the diff stat of uncommitted changes, up to two labels, a pin mark, and the time since the last prompt. Relative times refresh every minute. A workspace that is being archived is dimmed and shows "Archiving…".
 - Agent role pills show which agents work in a workspace, such as Orchestrator, Implementer, Reviewer, or Git Ops, with a dot for running agents and an Approval or Error tag for agents that wait for permission or failed. By default only working or waiting agents are shown. Tapping a pill opens that agent. The role comes from the agent's `role` label, else from its model or title, else from its provider name.
 - Row actions pin, unpin, or archive a workspace. On desktop they appear when the pointer is over a row. On touch screens they appear on the open workspace or after a long press. Archiving needs a second press within four seconds to confirm.
-- The filter field matches workspace titles, names, branches, and project names. While it is in use, matches are listed flat with the name of their parent.
-- Expand all clears every collapsed project and workspace. Collapse all collapses every parent workspace.
+- The filter field matches workspace titles, names, branches, and project names. While it is in use, matches are listed flat with the name of their parent, and folded older workspaces are included.
+- Quick filter chips below the filter field narrow the tree. Each chip shows a live count:
+  - All: every shown workspace.
+  - Active: workspaces that are running, need input or attention, failed, are pinned, are open, or had activity in the last 24 hours.
+  - Attention: workspaces that need input or attention, or failed.
+  - Worktrees: worktree workspaces.
+- With a chip other than All, matching workspaces stay under their project with their parent workspaces as context. Context rows and the open workspace are kept even when they do not match, and context rows are dimmed. Collapsed projects and parents open so that every match is visible; their saved collapse state returns with All. The selected chip is saved with the settings.
+- Older workspaces are folded. A root workspace and its descendants move under an Older (N) row at the end of their project when every workspace in that tree had no activity for longer than the configured number of days and none of them is pinned, open, running, waiting for input, needing attention, or failed. Activity is the last prompt, else the last status change, else creation. Workspaces with no known activity time are never folded.
+- Older rows start closed and open per project. A project whose root workspaces are all older still shows its header and Older row. Folding is off while a search or a quick filter other than All is in use.
+- Expand all clears every collapsed project and workspace and opens every Older row. Collapse all collapses every parent workspace and closes every Older row.
 - Indentation stops growing after four levels. Parent cycles are broken so that every workspace is shown once.
 
 ## Default sidebar badge
@@ -44,6 +52,7 @@ The plugin runs only in the Paseo app. It has no daemon code.
 Settings are stored on each device.
 
 - Sort order: recent activity, creation time, or name. Applies to roots and to children under each parent.
+- Fold older workspaces: never, after 1 day, after 3 days, or after 7 days. The default is 3 days.
 - Show branch names.
 - Show empty projects.
 - Show background workspaces.
@@ -51,7 +60,7 @@ Settings are stored on each device.
 - Show host: when several hosts are configured, always, or never.
 - Show agent roles: working or waiting agents, all open agents, or never.
 - Show hierarchy badges in the default sidebar.
-- The collapsed projects and workspaces are saved with the settings.
+- The collapsed projects and workspaces, the open Older rows, and the selected quick filter are saved with the settings. A settings action closes every Older row.
 
 ## Data and permissions
 
