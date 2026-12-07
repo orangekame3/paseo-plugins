@@ -5,6 +5,7 @@ A client-only Paseo plugin that makes parent and child workspace hierarchies vis
 - **Workspace Tree sidebar view** (`addSidebarView`, id `workspace-tree`): projects → root workspaces → nested children, with collapse state, rollups, pinned section, and a filter.
   - Rows: status label, branch with workspace kind icon, diff stat, labels (2 + overflow), pin mark, relative time (shared 60 s ticker), host chip, and an "Archiving…" state.
   - Row actions: Pin/Unpin and two-step Archive (4 s confirm) on hover; on compact layouts, on the active row or after a long press.
+  - Cascading actions: every row (tree, pinned, search) gets its descendants from `buildDescendantIndex` over `structure.entries` (ignores quick filters and collapse; skips background subtrees unless shown; cycle-safe). Pin/Unpin targets the row plus descendants not already in that state (`pinCascadeTargets`, run concurrently). Archive runs sequentially in post-order, children before parent (`archiveCascadeTargets`). `runBatch` keeps going after failures (rejections and `archiveResultError`), and `formatBatchError` makes one toast (`Could not archive 2 of 3 workspaces: …`). The confirm step shows a `+N` count in the danger color.
   - Project headers: whitespace and a hairline between sections, a two-letter monogram with a stable tint, semibold name, muted count, and a `+` button that opens the project to create a new workspace (`navigation.openProject`).
   - Agent role pills (`showAgentRoles`: active / all / never): role from the `role` label, then model or title conventions (neon/antigravity → Orchestrator, opus → Implementer, astra → Reviewer, sol → Git Ops), then provider. Up to 3 pills + overflow, most urgent first; tapping opens the agent.
   - Calm status: only non-done workspaces get a colored dot or label.
@@ -23,7 +24,7 @@ workspace-tree/
   index.client.tsx          registrations
   client/
     sidebar-view.tsx        tree view orchestration, top bar, minute and 5-minute tickers
-    workspace-row.tsx       workspace row, meta line, pin/archive actions
+    workspace-row.tsx       workspace row, meta line, cascading pin/archive actions
     project-header.tsx      project section header
     quick-filters.tsx       quick filter chips with counts
     older-row.tsx           per-project Older (N) toggle row
@@ -35,7 +36,7 @@ workspace-tree/
     theme.ts                indicator colors and row metrics
   shared/
     settings.ts             defineSettings (device scope)
-    tree-model.ts           pure logic: sort, search, quick filters, older folding, rollup, tree build, badge text, row detail formatting
+    tree-model.ts           pure logic: sort, search, quick filters, older folding, rollup, tree build, badge text, row detail formatting, cascade targets and batch errors
     settings-queue.ts       optimistic settings write queue
   test/
     workspace-tree.test.mjs

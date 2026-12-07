@@ -5,7 +5,12 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import {
   agentBadgeState,
+  archiveCascadeTargets,
   archiveResultError,
+  cascadeActionLabel,
+  formatBatchError,
+  pinCascadeTargets,
+  runBatch,
   compareStripAgents,
   includeInRoleStrip,
   inferAgentRole,
@@ -83,13 +88,20 @@ function ParentContext({ theme, parentRef, metrics }: { theme: Theme; parentRef:
   );
 }
 
-function errorMessage(action: string, error: unknown): string {
-  const detail = error instanceof Error && error.message ? `: ${error.message}` : "";
-  return `Could not ${action} workspace${detail}`;
+/** A descendant a row action cascades to. */
+export interface CascadeTarget {
+  readonly ref: WorkspaceRef;
+  readonly pinned: boolean;
 }
 
-/** Pin and two-step archive for one workspace. State lives in the row so hover-out keeps a pending confirm. */
-function useRowActions(workspaceRef: WorkspaceRef) {
+/** Shared by every leaf row so `memo` sees a stable prop. */
+export const NO_DESCENDANTS: readonly CascadeTarget[] = [];
+
+/**
+ * Pin and two-step archive for one workspace and its descendants (`descendants` in post-order).
+ * State lives in the row so hover-out keeps a pending confirm.
+ */
+function useRowActions(workspaceRef: WorkspaceRef, descendants: readonly CascadeTarget[]) {
   const paseo = usePaseo();
   const toast = useToast();
   const [pinPending, setPinPending] = useState(false);
@@ -113,31 +125,40 @@ function useRowActions(workspaceRef: WorkspaceRef) {
     async (pinned: boolean) => {
       setPinPending(true);
       try {
-        // `ref()` throws synchronously when the host cannot be resolved, so it stays inside the try.
-        await paseo.workspaces.ref(workspaceRef).setPinned(pinned);
-      } catch (error) {
-        toast.error(errorMessage(pinned ? "pin" : "unpin", error));
+        const targets = pinCascadeTargets({ ref: workspaceRef, pinned: !pinned }, descendants, pinned);
+        // `ref()` throws synchronously when the host cannot be resolved; `runBatch` catches that too.
+        const failures = await runBatch(
+          targets,
+          async (target) => {
+            await paseo.workspaces.ref(target.ref).setPinned(pinned);
+          },
+          { concurrent: true },
+        );
+        const message = formatBatchError(pinned ? "pin" : "unpin", targets.length, failures);
+        if (message) toast.error(message);
       } finally {
         if (mounted.current) setPinPending(false);
       }
     },
-    [paseo, toast, workspaceRef],
+    [paseo, toast, workspaceRef, descendants],
   );
 
   const archive = useCallback(async () => {
     setConfirming(false);
     setArchivePending(true);
     try {
-      const result = await paseo.workspaces.ref(workspaceRef).archive();
-      // The daemon reports some failures in the result instead of rejecting.
-      const failure = archiveResultError(result);
-      if (failure) toast.error(errorMessage("archive", new Error(failure)));
-    } catch (error) {
-      toast.error(errorMessage("archive", error));
+      // Children first, parent last, one at a time, so a failure never leaves children detached.
+      const targets = archiveCascadeTargets(workspaceRef, descendants.map((target) => target.ref));
+      const failures = await runBatch(targets, async (ref) =>
+        // The daemon reports some failures in the result instead of rejecting.
+        archiveResultError(await paseo.workspaces.ref(ref).archive()),
+      );
+      const message = formatBatchError("archive", targets.length, failures);
+      if (message) toast.error(message);
     } finally {
       if (mounted.current) setArchivePending(false);
     }
-  }, [paseo, toast, workspaceRef]);
+  }, [paseo, toast, workspaceRef, descendants]);
 
   return {
     pinPending,
@@ -312,6 +333,13 @@ export interface WorkspaceRowProps {
   context?: "tree" | "pinned" | "search";
   /** Search rows: the parent to name under the title. Null: archived parent. */
   parent?: WorkspaceRef | null;
+  /** Every descendant in post-order; pin, unpin, and archive cascade to them. Leaves pass `NO_DESCENDANTS`. */
+  descendants?: readonly CascadeTarget[];
+}
+
+/** Width of the "+N" count shown beside the archive confirm button. */
+function cascadeCountWidth(text: string): number {
+  return Math.max(16, text.length * 7 + 4);
 }
 
 /** Grace period before a hover-out hides row actions, so moving onto a sibling button never flickers. */
@@ -394,9 +422,10 @@ export const WorkspaceRowView = memo(function WorkspaceRowView({
   onToggle,
   context = "tree",
   parent,
+  descendants = NO_DESCENDANTS,
 }: WorkspaceRowProps) {
   const workspace = useWorkspace(workspaceRef, selectRow);
-  const actions = useRowActions(workspaceRef);
+  const actions = useRowActions(workspaceRef, descendants);
   const hover = useSharedHover();
   const [touchActions, setTouchActions] = useState(false);
   const nested = (row?.indent ?? 0) > 0;
@@ -434,13 +463,42 @@ export const WorkspaceRowView = memo(function WorkspaceRowView({
   const titleSize = nested ? metrics.childTitleSize : metrics.rootTitleSize;
   const hoverProps = { onHoverIn: hover.enter, onHoverOut: hover.leave };
 
+  const descendantCount = descendants.length;
+  // Only descendants not already in the target state are pinned or unpinned.
+  const pinChanges = descendants.reduce((count, target) => (target.pinned === pinned ? count + 1 : count), 0);
+  const confirmCount = actions.confirming && descendantCount > 0 ? `+${descendantCount}` : null;
+  // Room for the two buttons plus the confirm count, so the overlay never covers the title.
+  const actionWidth = 2 * metrics.touchTarget + (confirmCount ? cascadeCountWidth(confirmCount) : 0);
+
   const actionButtons = actions.confirming ? (
     <>
+      {confirmCount ? (
+        // Decorative: the confirm button's label already names the count. Hover falls through to the row.
+        <View
+          pointerEvents="none"
+          accessible={false}
+          importantForAccessibility="no-hide-descendants"
+          style={{ width: cascadeCountWidth(confirmCount), alignItems: "flex-end", justifyContent: "center" }}
+        >
+          <Text
+            numberOfLines={1}
+            style={{
+              color: theme.colors.statusDanger,
+              fontSize: 10.5,
+              lineHeight: metrics.metaLineHeight,
+              fontWeight: "600",
+              fontVariant: ["tabular-nums"],
+            }}
+          >
+            {confirmCount}
+          </Text>
+        </View>
+      ) : null}
       <IconButton
         theme={theme}
         metrics={metrics}
         icon="Check"
-        label="Confirm archive"
+        label={`Confirm ${cascadeActionLabel("archive", descendantCount)}`}
         color={theme.colors.statusDanger}
         onPress={() => void actions.archive()}
         disabled={archiving}
@@ -463,7 +521,7 @@ export const WorkspaceRowView = memo(function WorkspaceRowView({
         theme={theme}
         metrics={metrics}
         icon={pinned ? "PinOff" : "Pin"}
-        label={pinned ? "Unpin workspace" : "Pin workspace"}
+        label={cascadeActionLabel(pinned ? "Unpin" : "Pin", pinChanges)}
         onPress={() => void actions.setPinned(!pinned)}
         disabled={actions.pinPending || archiving}
         size={13}
@@ -473,7 +531,7 @@ export const WorkspaceRowView = memo(function WorkspaceRowView({
         theme={theme}
         metrics={metrics}
         icon="Archive"
-        label="Archive workspace"
+        label={cascadeActionLabel("Archive", descendantCount)}
         onPress={actions.startConfirm}
         disabled={archiving}
         size={13}
@@ -489,7 +547,7 @@ export const WorkspaceRowView = memo(function WorkspaceRowView({
   const trailing = showActions ? (
     // Compact buttons (40pt) are taller than a text line; reserve their height so they never spill
     // onto the next line. Desktop buttons (22px) fit within the line plus its gap, so the row stays still.
-    <View style={{ width: 2 * metrics.touchTarget, height: compact ? metrics.touchTarget : undefined }} />
+    <View style={{ width: actionWidth, height: compact ? metrics.touchTarget : undefined }} />
   ) : time ? (
     <Text style={meta}>{time}</Text>
   ) : null;

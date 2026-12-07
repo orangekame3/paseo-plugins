@@ -9,9 +9,10 @@ import {
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import {
+  buildDescendantIndex,
   buildTree,
   compareWorkspaces,
   countQuickFilters,
@@ -32,7 +33,7 @@ import { QuickFilterBar } from "./quick-filters";
 import { useTreeStructure } from "./structure";
 import { rowMetrics } from "./theme";
 import { useTreeSettings } from "./use-tree-settings";
-import { WorkspaceRowView, type RowDisplay } from "./workspace-row";
+import { NO_DESCENDANTS, WorkspaceRowView, type CascadeTarget, type RowDisplay } from "./workspace-row";
 
 const PROJECT_QUERY = {
   groupBy: (project: { ref: ProjectRef; displayName: string }) => ({
@@ -122,6 +123,32 @@ export function WorkspaceTreeView({ theme, layout, active, navigation }: PluginS
     for (const entry of structure.entries) map.set(entry.key, entry);
     return map;
   }, [structure]);
+
+  // Descendant targets per workspace for cascading row actions. Lists equal to the previous ones are
+  // reused, so a structure change elsewhere does not re-render every parent row.
+  const previousDescendants = useRef<ReadonlyMap<string, readonly CascadeTarget[]>>(new Map());
+  const descendantsByKey = useMemo(() => {
+    const next = new Map<string, readonly CascadeTarget[]>();
+    for (const [key, entries] of buildDescendantIndex(structure.entries, values.showBackgroundWorkspaces)) {
+      const targets: CascadeTarget[] = [];
+      for (const entry of entries) {
+        const ref = structure.refs.get(entry.key);
+        if (ref) targets.push({ ref, pinned: entry.pinned });
+      }
+      if (targets.length === 0) continue;
+      const previous = previousDescendants.current.get(key);
+      const same =
+        previous !== undefined &&
+        previous.length === targets.length &&
+        previous.every((target, index) => target.ref === targets[index]!.ref && target.pinned === targets[index]!.pinned);
+      next.set(key, same ? previous : targets);
+    }
+    return next;
+  }, [structure, values.showBackgroundWorkspaces]);
+  useEffect(() => {
+    previousDescendants.current = descendantsByKey;
+  }, [descendantsByKey]);
+  const descendantsOf = (key: string) => descendantsByKey.get(key) ?? NO_DESCENDANTS;
 
   const searchQuery = useMemo(
     () => ({
@@ -279,6 +306,7 @@ export function WorkspaceTreeView({ theme, layout, active, navigation }: PluginS
                 onOpen={openWorkspace}
                 context="search"
                 parent={parent}
+                descendants={descendantsOf(ref.key)}
               />
             );
           })}
@@ -312,6 +340,7 @@ export function WorkspaceTreeView({ theme, layout, active, navigation }: PluginS
                   active={key === activeKey}
                   onOpen={openWorkspace}
                   context="pinned"
+                  descendants={descendantsOf(key)}
                 />
               );
             })}
@@ -349,6 +378,7 @@ export function WorkspaceTreeView({ theme, layout, active, navigation }: PluginS
               onOpen={openWorkspace}
               row={row}
               onToggle={toggleWorkspace}
+              descendants={descendantsOf(row.workspaceKey)}
             />
           );
         })}
