@@ -18,7 +18,15 @@ const {
   buildTree,
   compareWorkspaces,
   agentBadgeState,
+  archiveCascadeTargets,
   archiveResultError,
+  buildDescendantIndex,
+  cascadeActionLabel,
+  collectDescendants,
+  errorDetail,
+  formatBatchError,
+  pinCascadeTargets,
+  runBatch,
   compareStripAgents,
   includeInRoleStrip,
   inferAgentRole,
@@ -829,6 +837,156 @@ describe("buildTree", () => {
     const tree = buildTree([]);
     assert.deepEqual(tree.rows, []);
     assert.deepEqual(tree.pinned, []);
+  });
+});
+
+describe("cascading row actions", () => {
+  const keys = (entries) => entries.map((entry) => entry.key);
+  // root ─┬─ a ─┬─ a1 ─ a1x
+  //       │     └─ a2
+  //       └─ b
+  const family = [
+    e("root"),
+    e("a", "root"),
+    e("a1", "a"),
+    e("a1x", "a1"),
+    e("a2", "a"),
+    e("b", "root"),
+    e("other"),
+  ];
+
+  it("collects every descendant in post-order", () => {
+    assert.deepEqual(keys(collectDescendants(family, "root")), ["a1x", "a1", "a2", "a", "b"]);
+    assert.deepEqual(keys(collectDescendants(family, "a")), ["a1x", "a1", "a2"]);
+    assert.deepEqual(collectDescendants(family, "b"), []);
+    assert.deepEqual(collectDescendants(family, "missing"), []);
+  });
+
+  it("archives children before their parent and the target last", () => {
+    const targets = archiveCascadeTargets("root", keys(collectDescendants(family, "root")));
+    assert.deepEqual(targets, ["a1x", "a1", "a2", "a", "b", "root"]);
+    const position = new Map(targets.map((key, index) => [key, index]));
+    for (const entry of family) {
+      if (entry.parentKey !== null && position.has(entry.key)) {
+        assert.ok(position.get(entry.key) < position.get(entry.parentKey), `${entry.key} before ${entry.parentKey}`);
+      }
+    }
+    assert.deepEqual(archiveCascadeTargets("leaf", []), ["leaf"]);
+  });
+
+  it("follows entry order regardless of quick filter or collapse state", () => {
+    const entries = [e("p"), e("c2", "p", "p2"), e("c1", "p", "p1", { pinned: true, indicator: "running" })];
+    assert.deepEqual(keys(collectDescendants(entries, "p")), ["c2", "c1"]);
+  });
+
+  it("is safe against parent cycles, self parents, and duplicates", () => {
+    const cyclic = [e("x", "z"), e("y", "x"), e("z", "y"), e("self", "self"), e("w", "x"), e("w", "x")];
+    assert.deepEqual(keys(collectDescendants(cyclic, "x")), ["z", "y", "w"]);
+    assert.deepEqual(collectDescendants(cyclic, "self"), []);
+    const index = buildDescendantIndex(cyclic);
+    for (const [key, list] of index) {
+      assert.ok(!list.some((entry) => entry.key === key), `${key} is not its own descendant`);
+      assert.equal(new Set(keys(list)).size, list.length);
+    }
+  });
+
+  it("skips hidden background descendants and their subtrees", () => {
+    const entries = [e("root"), e("bg", "root", "p1", { background: true }), e("bgChild", "bg"), e("fg", "root")];
+    assert.deepEqual(keys(collectDescendants(entries, "root")), ["fg"]);
+    assert.deepEqual(keys(collectDescendants(entries, "root", true)), ["bgChild", "bg", "fg"]);
+    // A background target itself still collects its own children.
+    assert.deepEqual(keys(collectDescendants(entries, "bg")), ["bgChild"]);
+  });
+
+  it("indexes descendants for every parent only", () => {
+    const index = buildDescendantIndex(family);
+    assert.deepEqual([...index.keys()].sort(), ["a", "a1", "root"]);
+    assert.deepEqual(keys(index.get("root")), ["a1x", "a1", "a2", "a", "b"]);
+    assert.deepEqual(keys(index.get("a1")), ["a1x"]);
+    assert.equal(index.get("b"), undefined);
+  });
+
+  it("pins only descendants that differ, and always the target", () => {
+    const root = { key: "root", pinned: false };
+    const descendants = [
+      { key: "a", pinned: true },
+      { key: "b", pinned: false },
+      { key: "c", pinned: false },
+    ];
+    assert.deepEqual(keys(pinCascadeTargets(root, descendants, true)), ["root", "b", "c"]);
+    assert.deepEqual(keys(pinCascadeTargets({ key: "root", pinned: true }, descendants, false)), ["root", "a"]);
+    assert.deepEqual(keys(pinCascadeTargets(root, [], true)), ["root"]);
+  });
+
+  it("labels actions with the child count", () => {
+    assert.equal(cascadeActionLabel("Archive", 0), "Archive workspace");
+    assert.equal(cascadeActionLabel("Pin", 1), "Pin workspace and 1 child workspace");
+    assert.equal(`Confirm ${cascadeActionLabel("archive", 2)}`, "Confirm archive workspace and 2 child workspaces");
+  });
+
+  it("formats batch errors", () => {
+    assert.equal(formatBatchError("archive", 1, []), null);
+    assert.equal(formatBatchError("archive", 3, []), null);
+    assert.equal(formatBatchError("archive", 1, ["Dirty worktree"]), "Could not archive workspace: Dirty worktree");
+    assert.equal(formatBatchError("pin", 1, [null]), "Could not pin workspace");
+    assert.equal(formatBatchError("unpin", 1, [null]), "Could not unpin workspace");
+    assert.equal(formatBatchError("archive", 3, [null, "Dirty worktree"]), "Could not archive 2 of 3 workspaces: Dirty worktree");
+    assert.equal(formatBatchError("pin", 2, ["Offline", "Timeout"]), "Could not pin 2 of 2 workspaces: Offline");
+    assert.equal(formatBatchError("unpin", 4, [null]), "Could not unpin 1 of 4 workspaces");
+    assert.equal(errorDetail(new Error(" boom ")), "boom");
+    assert.equal(errorDetail(new Error("")), null);
+    assert.equal(errorDetail("nope"), null);
+  });
+
+  it("runs every target in order and collects rejections and result errors", async () => {
+    const ran = [];
+    const failures = await runBatch(["a", "b", "c", "d", "e"], async (key) => {
+      ran.push(key);
+      if (key === "a") throw new Error("rejected");
+      if (key === "b") return "  result error ";
+      if (key === "c") throw "not an error";
+      if (key === "d") return "   ";
+      return null;
+    });
+    assert.deepEqual(ran, ["a", "b", "c", "d", "e"]);
+    assert.deepEqual(failures, ["rejected", "result error", null]);
+    assert.equal(formatBatchError("archive", 5, failures), "Could not archive 3 of 5 workspaces: rejected");
+  });
+
+  it("catches synchronous throws and waits for each task before the next", async () => {
+    const events = [];
+    const failures = await runBatch(["slow", "sync", "fast"], (key) => {
+      if (key === "sync") throw new Error("no host");
+      events.push(`start ${key}`);
+      return new Promise((resolve) =>
+        setTimeout(() => {
+          events.push(`end ${key}`);
+          resolve(null);
+        }, key === "slow" ? 10 : 0),
+      );
+    });
+    assert.deepEqual(events, ["start slow", "end slow", "start fast", "end fast"]);
+    assert.deepEqual(failures, ["no host"]);
+  });
+
+  it("runs concurrently on request and reports a full failure", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const failures = await runBatch(
+      ["a", "b", "c"],
+      async () => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        inFlight -= 1;
+        throw new Error("offline");
+      },
+      { concurrent: true },
+    );
+    assert.equal(peak, 3);
+    assert.deepEqual(failures, ["offline", "offline", "offline"]);
+    assert.equal(formatBatchError("pin", 3, failures), "Could not pin 3 of 3 workspaces: offline");
+    assert.deepEqual(await runBatch([], async () => "x"), []);
   });
 });
 

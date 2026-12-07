@@ -944,6 +944,150 @@ export function buildTree(entries: readonly StructureEntry[], options: TreeOptio
 }
 
 // ---------------------------------------------------------------------------
+// Cascading row actions: pin, unpin, and archive apply to a workspace and its descendants.
+
+interface CascadeEntry {
+  readonly key: string;
+  readonly parentKey: string | null;
+  readonly background: boolean;
+}
+
+function childrenByParent<E extends CascadeEntry>(entries: readonly E[], showBackground: boolean): Map<string, E[]> {
+  const children = new Map<string, E[]>();
+  for (const entry of entries) {
+    // A hidden background workspace is skipped with its subtree: its children show as roots in the tree.
+    if (!showBackground && entry.background) continue;
+    if (entry.parentKey === null || entry.parentKey === entry.key) continue;
+    const list = children.get(entry.parentKey);
+    if (list) list.push(entry);
+    else children.set(entry.parentKey, [entry]);
+  }
+  return children;
+}
+
+function postOrderFrom<E extends CascadeEntry>(children: ReadonlyMap<string, readonly E[]>, key: string): E[] {
+  const result: E[] = [];
+  const seen = new Set<string>([key]);
+  // Iterative post-order: each frame walks one parent's children; a child is emitted after its subtree.
+  const stack: { readonly entry: E | null; readonly kids: readonly E[]; index: number }[] = [
+    { entry: null, kids: children.get(key) ?? [], index: 0 },
+  ];
+  while (stack.length) {
+    const frame = stack[stack.length - 1]!;
+    if (frame.index < frame.kids.length) {
+      const child = frame.kids[frame.index]!;
+      frame.index += 1;
+      if (seen.has(child.key)) continue;
+      seen.add(child.key);
+      stack.push({ entry: child, kids: children.get(child.key) ?? [], index: 0 });
+      continue;
+    }
+    stack.pop();
+    if (frame.entry) result.push(frame.entry);
+  }
+  return result;
+}
+
+/**
+ * Every descendant of `key` (children, grandchildren, …) in post-order: each workspace comes after
+ * all of its own descendants. Ignores quick filters and collapse state. Without `showBackground`,
+ * background descendants and their subtrees are skipped. Parent cycles and duplicates are ignored.
+ */
+export function collectDescendants<E extends CascadeEntry>(
+  entries: readonly E[],
+  key: string,
+  showBackground = false,
+): E[] {
+  return postOrderFrom(childrenByParent(entries, showBackground), key);
+}
+
+/** `collectDescendants` for every workspace that has any, keyed by workspace key. */
+export function buildDescendantIndex<E extends CascadeEntry>(
+  entries: readonly E[],
+  showBackground = false,
+): Map<string, E[]> {
+  const children = childrenByParent(entries, showBackground);
+  const index = new Map<string, E[]>();
+  for (const parentKey of children.keys()) {
+    const descendants = postOrderFrom(children, parentKey);
+    if (descendants.length > 0) index.set(parentKey, descendants);
+  }
+  return index;
+}
+
+/** Archive order: descendants deepest first (post-order), the workspace itself last. */
+export function archiveCascadeTargets<T>(root: T, descendantsPostOrder: readonly T[]): T[] {
+  return [...descendantsPostOrder, root];
+}
+
+/** Pin or unpin order: the workspace itself, then descendants that are not already in that state. */
+export function pinCascadeTargets<T extends { readonly pinned: boolean }>(
+  root: T,
+  descendants: readonly T[],
+  pinned: boolean,
+): T[] {
+  return [root, ...descendants.filter((entry) => entry.pinned !== pinned)];
+}
+
+/** "Archive workspace and 2 child workspaces". */
+export function cascadeActionLabel(action: string, descendantCount: number): string {
+  if (descendantCount <= 0) return `${action} workspace`;
+  return `${action} workspace and ${descendantCount} child workspace${descendantCount === 1 ? "" : "s"}`;
+}
+
+export type CascadeAction = "archive" | "pin" | "unpin";
+
+/** The message of an Error, else null. */
+export function errorDetail(error: unknown): string | null {
+  return error instanceof Error && error.message.trim() ? error.message.trim() : null;
+}
+
+/**
+ * One toast for a batch: null when nothing failed. One target keeps the single-workspace wording;
+ * several name how many failed and the first failure's detail.
+ */
+export function formatBatchError(
+  action: CascadeAction,
+  total: number,
+  failures: readonly (string | null)[],
+): string | null {
+  if (failures.length === 0) return null;
+  const first = failures.find((detail): detail is string => !!detail) ?? null;
+  const detail = first ? `: ${first}` : "";
+  if (total <= 1) return `Could not ${action} workspace${detail}`;
+  return `Could not ${action} ${failures.length} of ${total} workspaces${detail}`;
+}
+
+/**
+ * Runs `task` for every target and collects failure details; one failure never stops the rest.
+ * A task fails by throwing (sync or async) or by resolving with a non-empty error string.
+ * Sequential by default, so order (such as children before parent) is kept.
+ */
+export async function runBatch<T>(
+  targets: readonly T[],
+  task: (target: T) => Promise<string | null | void> | string | null | void,
+  options: { readonly concurrent?: boolean } = {},
+): Promise<(string | null)[]> {
+  const runOne = async (target: T): Promise<{ failed: boolean; detail: string | null }> => {
+    try {
+      const failure = await task(target);
+      return typeof failure === "string" && failure.trim()
+        ? { failed: true, detail: failure.trim() }
+        : { failed: false, detail: null };
+    } catch (error) {
+      return { failed: true, detail: errorDetail(error) };
+    }
+  };
+  const outcomes: { failed: boolean; detail: string | null }[] = [];
+  if (options.concurrent) {
+    outcomes.push(...(await Promise.all(targets.map(runOne))));
+  } else {
+    for (const target of targets) outcomes.push(await runOne(target));
+  }
+  return outcomes.filter((outcome) => outcome.failed).map((outcome) => outcome.detail);
+}
+
+// ---------------------------------------------------------------------------
 // Default sidebar badge
 
 export interface ChildSummary {
