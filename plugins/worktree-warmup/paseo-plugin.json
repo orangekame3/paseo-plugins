@@ -1,9 +1,0 @@
-{
-  "id": "worktree-warmup",
-  "name": "Worktree Warmup",
-  "description": "Prepare new git worktrees by copying ignored local config files from the source checkout and optionally running a setup command.",
-  "media": [],
-  "requirements": {
-    "paseo": ">=0.17.4"
-  }
-}
