@@ -1,5 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
+import { useCallback, useEffect, useRef } from "react";
 import { Pressable, Text, View } from "react-native";
 import { projectAccentIndex, projectMonogram, rollupSummary, type Indicator, type Rollup } from "../shared/tree-model";
 import { indicatorColor, MONOGRAM_PALETTE, type RowMetrics } from "./theme";
@@ -75,6 +76,35 @@ export function CollapsedPill({
   );
 }
 
+/**
+ * Forwards hover to a parent and sends a final hover-out if the pressable unmounts while hovered;
+ * React Native resets pressability on unmount without emitting `onHoverOut`, which would otherwise
+ * leave the parent stuck in its hovered state.
+ */
+export function useHoverRelay(onHoverIn?: () => void, onHoverOut?: () => void) {
+  const hovered = useRef(false);
+  const latestOut = useRef(onHoverOut);
+  latestOut.current = onHoverOut;
+  useEffect(
+    () => () => {
+      if (hovered.current) {
+        hovered.current = false;
+        latestOut.current?.();
+      }
+    },
+    [],
+  );
+  const handleIn = useCallback(() => {
+    hovered.current = true;
+    onHoverIn?.();
+  }, [onHoverIn]);
+  const handleOut = useCallback(() => {
+    hovered.current = false;
+    latestOut.current?.();
+  }, []);
+  return { onHoverIn: handleIn, onHoverOut: handleOut };
+}
+
 export function IconButton({
   theme,
   metrics,
@@ -84,6 +114,8 @@ export function IconButton({
   size = 14,
   color,
   disabled,
+  onHoverIn,
+  onHoverOut,
 }: {
   theme: Theme;
   metrics: Metrics;
@@ -93,7 +125,11 @@ export function IconButton({
   size?: number;
   color?: string;
   disabled?: boolean;
+  /** Lets a parent row keep its hover state while the pointer is on the button. */
+  onHoverIn?(): void;
+  onHoverOut?(): void;
 }) {
+  const hoverRelay = useHoverRelay(onHoverIn, onHoverOut);
   return (
     <Pressable
       accessibilityRole="button"
@@ -101,7 +137,12 @@ export function IconButton({
       accessibilityState={{ disabled: !!disabled }}
       disabled={disabled}
       hitSlop={metrics.hitSlop}
-      onPress={onPress}
+      onPress={(event) => {
+        // Defense in depth: never let a button press bubble into a surrounding row handler.
+        event?.stopPropagation?.();
+        onPress();
+      }}
+      {...hoverRelay}
       style={({ pressed }) => ({
         minWidth: metrics.touchTarget,
         minHeight: metrics.touchTarget,

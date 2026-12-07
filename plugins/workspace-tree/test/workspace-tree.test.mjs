@@ -1150,3 +1150,54 @@ describe("older folding", () => {
     assert.deepEqual(tree.olderRoots.get("p1"), ["old"], "Expand all can still open it");
   });
 });
+
+describe("client pressable structure", async () => {
+  const { readdir, readFile } = await import("node:fs/promises");
+  const clientDir = new URL("../client/", import.meta.url);
+  // Components that render a Pressable; none may sit inside another Pressable.
+  const PRESSABLES = ["Pressable", "IconButton", "AgentRolePill", "WorkspaceRoleStrip"];
+  const tagPattern = new RegExp(`<(/?)(${PRESSABLES.join("|")})\\b`, "g");
+
+  /** End index of the JSX tag opened at `from`, skipping `{...}` attribute expressions. */
+  function tagEnd(source, from) {
+    let braces = 0;
+    for (let i = from; i < source.length; i += 1) {
+      const char = source[i];
+      if (char === "{") braces += 1;
+      else if (char === "}") braces -= 1;
+      else if (char === ">" && braces === 0) return i;
+    }
+    throw new Error("unterminated tag");
+  }
+
+  /** Lines where a pressable component opens inside an open <Pressable>. */
+  function nestedPressables(source) {
+    const found = [];
+    let depth = 0;
+    for (const match of source.matchAll(tagPattern)) {
+      const [, closing, name] = match;
+      if (closing) {
+        if (name === "Pressable") depth -= 1;
+        continue;
+      }
+      if (depth > 0) found.push(`${name} at line ${source.slice(0, match.index).split("\n").length}`);
+      const end = tagEnd(source, match.index + match[0].length);
+      if (name === "Pressable" && source[end - 1] !== "/") depth += 1;
+    }
+    return found;
+  }
+
+  it("detects a nested pressable", () => {
+    const source = `<Pressable onPress={() => open()}>\n<Text />\n<IconButton onPress={() => pin()} />\n</Pressable>`;
+    assert.deepEqual(nestedPressables(source), ["IconButton at line 3"]);
+    assert.deepEqual(nestedPressables(`<Pressable onPress={() => a()} />\n<Pressable>\n</Pressable>\n<IconButton />`), []);
+  });
+
+  const files = (await readdir(clientDir)).filter((file) => file.endsWith(".tsx"));
+  for (const file of files) {
+    it(`${file} never nests a pressable inside a Pressable`, async () => {
+      const source = await readFile(new URL(file, clientDir), "utf8");
+      assert.deepEqual(nestedPressables(source), []);
+    });
+  }
+});
