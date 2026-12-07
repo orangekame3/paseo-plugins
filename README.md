@@ -17,6 +17,8 @@ Open-source plugins for [Paseo](https://paseo.sh).
 | [`plugins/live-markdown`](plugins/live-markdown) | Preview Markdown files with automatic re-rendering on disk changes, manual reload, and a Preview/Source toggle. |
 | [`plugins/branch-sync`](plugins/branch-sync) | Fetch from the remote when a workspace is created so new worktrees start from the latest remote commit, and fast-forward clean local checkouts. |
 
+| [`plugins/stale-workspace-cleaner`](plugins/stale-workspace-cleaner) | Clean up workspaces for merged pull requests and inactive workspaces with configurable safety checks. |
+
 ## Install
 
 Install any plugin straight from this repository:
@@ -32,6 +34,7 @@ paseo plugin add git:orangekame3/paseo-plugins:plugins/agent-inbox
 paseo plugin add git:orangekame3/paseo-plugins:plugins/workspace-context
 paseo plugin add git:orangekame3/paseo-plugins:plugins/live-markdown
 paseo plugin add git:orangekame3/paseo-plugins:plugins/branch-sync
+paseo plugin add git:orangekame3/paseo-plugins:plugins/stale-workspace-cleaner
 ```
 
 ## Local development
